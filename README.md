@@ -1,4 +1,4 @@
-# arc (working name): Phase 2, engine and main window
+# arc (working name): Phase 3, engine, window and dialogs
 
 A C++20 engine over `7z.dll` and `libzstd`, a Win32 window (`arc-gui.exe`) and a command-line tool (`arc.exe`).
 
@@ -63,8 +63,16 @@ Keep `7z.dll` next to it. Open with Ctrl+O, by dropping an archive on the window
 - Temporary copies are removed when arc closes, so let a large drag-out finish first.
 - RAR, ISO, CAB, split and `.tar.gz`-style archives are read-only.
 
-## Not yet (Phase 3)
-Add dialog (level, password, split), comments, SHA-256 report, Defender scan, rename.
-Until then, new archives made in the window use Normal level with no password; use `arc.exe` for the rest.
-Password, question and progress dialogs still use the plain light Windows style.
-The toolbar cannot yet be reached with the Tab key.
+## Dialogs
+- **Add:** format, level, dictionary, threads, split, AES-256 password, encrypt names (7z), delete after a
+  passing test, comment (unsplit ZIP).
+- **Extract:** here, into a folder named after the archive, or elsewhere; overwrite policy.
+- **Test:** quick CRC test or a full report with per-file SHA-256; copy or save it.
+- **Info:** properties, archive SHA-256, comment (editable for ZIP).
+- **Scan:** extracts to a temporary folder and runs Microsoft Defender on it. A clean result is Defender's
+  opinion, not a guarantee. Encrypted archives are decrypted first, so they are scanned too.
+
+## Not yet
+Renaming inside archives, SFX builder, Explorer integration (Phase 4).
+The toolbar cannot be reached with the Tab key.
+The Windows file and folder pickers are drawn by Windows.

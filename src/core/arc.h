@@ -58,7 +58,14 @@ struct Problem {
     std::wstring path;
     std::string reason;
 };
+struct Digest {
+    std::wstring path;
+    uint64_t size = 0;
+    std::string sha256;
+    bool ok = false;
+};
 struct Report {
+    std::vector<Digest> digests; // only filled by test(true)
     uint64_t ok = 0, skipped = 0;
     std::vector<Problem> problems; // empty means success
 };
@@ -75,7 +82,8 @@ public:
 
     std::wstring format() const;
     std::vector<Entry> list() const;
-    Report test();
+    Report test(bool withSha256 = false);
+    std::wstring comment() const; // archive comment, if the format has one
     // indices empty = everything. basePrefix ("a/b") is removed from the front of the extracted paths.
     Report extract(const fs::path& destination, Overwrite policy, const std::vector<uint32_t>& indices = {},
                    const std::wstring& basePrefix = {});
@@ -107,6 +115,7 @@ struct CreateOptions {
     uint32_t threads = 0;        // 0 = auto
     uint64_t dictionary = 0;     // 0 = auto; 7z and xz
     bool deleteAfter = false;    // only after the new archive passes a full test
+    std::wstring comment;        // zip only, not with splitting
 };
 
 // Picks format/tarFirst from the file name (x.7z, x.zip, x.tar.zst, ...).
@@ -118,6 +127,11 @@ Report createArchive(const fs::path& out, const std::vector<fs::path>& inputs,
 
 // The sanitised relative path an archive entry is extracted to; nullopt if it must be refused.
 std::optional<fs::path> safeRelativePath(const std::wstring& entryPath);
+
+std::string sha256File(const fs::path& file, const Callbacks& cb);
+std::wstring readZipComment(const fs::path& zip);
+void writeZipComment(const fs::path& zip, const std::wstring& comment);   // edits the file in place
+void replaceZipComment(const fs::path& zip, const std::wstring& comment); // via a copy; safe on failure
 
 struct Tuning { uint32_t threads; uint64_t dictionary; };
 Tuning autoTune(Level level, uint32_t cpus, uint64_t freeMemory);

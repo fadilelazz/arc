@@ -17,12 +17,13 @@ Control g_control;
 const char* kUsage = R"(arc - archive engine test tool
 
   arc l <archive>                      list
-  arc t <archive>                      test integrity
+  arc t <archive> [--sha256]           test integrity, optionally listing SHA-256 per file
+  arc sum <file>                       SHA-256 of a file
   arc x <archive> [-o DIR] [--here]    extract (default: folder named after the archive)
         [--overwrite ask|all|skip|rename]
   arc a <out.7z|zip|tar|gz|xz|zst|tar.gz|tar.xz|tar.zst> <files...>
         [--level store|fastest|fast|normal|maximum|ultra]
-        [--encrypt-names] [--split 100m] [--threads N] [--delete-after]
+        [--comment TEXT] [--encrypt-names] [--split 100m] [--threads N] [--delete-after]
   arc u <archive> <files...> [-o folder-inside]   add or replace
   arc d <archive> <names...>           delete
 Common: -p (ask for password)  -pSECRET  --low-priority  --lib PATH
@@ -77,7 +78,7 @@ uint64_t parseSize(const std::wstring& s) {
 int run(const std::vector<std::wstring>& args) {
     std::vector<std::wstring> pos;
     std::wstring dest, password, library;
-    bool askPassword = false, havePassword = false, here = false;
+    bool askPassword = false, havePassword = false, here = false, sha = false;
     Overwrite policy = Overwrite::Ask;
     CreateOptions create;
 
@@ -89,6 +90,8 @@ int run(const std::vector<std::wstring>& args) {
         };
         if (a == L"-o") dest = value();
         else if (a == L"--here") here = true;
+        else if (a == L"--sha256") sha = true;
+        else if (a == L"--comment") create.comment = value();
         else if (a == L"-p") askPassword = true;
         else if (a.rfind(L"-p", 0) == 0) { password = a.substr(2); havePassword = true; }
         else if (a == L"--lib") library = value();
@@ -151,6 +154,10 @@ int run(const std::vector<std::wstring>& args) {
     const std::wstring& command = pos[0];
     const fs::path archive(pos[1]);
 
+    if (command == L"sum") {
+        std::printf("%s\n", sha256File(archive, cb).c_str());
+        return 0;
+    }
     if (command == L"a") {
         if (!formatFromName(archive, create)) throw Error(Status::Unsupported, "unknown output extension");
         if (askPassword) {
@@ -180,6 +187,7 @@ int run(const std::vector<std::wstring>& args) {
 
     auto a = Archive::open(archive, cb);
     if (command == L"l") {
+        if (!a->comment().empty()) std::printf("Comment: %s\n", text(a->comment()).c_str());
         std::printf("Format: %s\n%12s %12s %8s E  Name\n", text(a->format()).c_str(), "Size", "Packed", "CRC32");
         for (auto& e : a->list()) {
             char crc[9] = "";
@@ -189,7 +197,12 @@ int run(const std::vector<std::wstring>& args) {
         }
         return 0;
     }
-    if (command == L"t") return finish(a->test());
+    if (command == L"t") {
+        const Report r = a->test(sha);
+        for (auto& d : r.digests)
+            std::printf("%s %s %s\n", d.sha256.c_str(), d.ok ? "OK " : "BAD", text(d.path).c_str());
+        return finish(r);
+    }
     if (command == L"x") {
         fs::path out = dest;
         if (out.empty()) {

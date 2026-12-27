@@ -1,4 +1,5 @@
 #include "theme.h"
+#include <commctrl.h>
 #include <dwmapi.h>
 #include <uxtheme.h>
 
@@ -102,6 +103,77 @@ void applyControlTheme(HWND control, const wchar_t* darkClass) {
     if (g_allowDark) g_allowDark(control, g_palette.dark);
     SetWindowTheme(control, g_palette.dark ? darkClass : L"Explorer", nullptr);
     SendMessageW(control, WM_THEMECHANGED, 0, 0);
+}
+
+namespace {
+void drawHeaderItem(HWND header, const NMCUSTOMDRAW& cd) {
+    const Palette& p = palette();
+    HDC dc = cd.hdc;
+    RECT r = cd.rc;
+    wchar_t text[64] = L"";
+    HDITEMW item{};
+    item.mask = HDI_TEXT | HDI_FORMAT;
+    item.pszText = text;
+    item.cchTextMax = 64;
+    Header_GetItem(header, static_cast<int>(cd.dwItemSpec), &item);
+
+    SetDCBrushColor(dc, cd.uItemState & CDIS_SELECTED ? p.pressed : p.window);
+    FillRect(dc, &r, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+    RECT edge{r.right - 1, r.top, r.right, r.bottom};
+    SetDCBrushColor(dc, p.border);
+    FillRect(dc, &edge, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+
+    const int pad = scaled(header, 10);
+    RECT t{r.left + pad, r.top, r.right - pad, r.bottom};
+    if (item.fmt & (HDF_SORTUP | HDF_SORTDOWN)) {
+        const int x = (r.left + r.right) / 2, y = r.top + scaled(header, 3), s = scaled(header, 4);
+        const int dir = item.fmt & HDF_SORTUP ? -1 : 1, mid = y + s / 2;
+        HPEN pen = CreatePen(PS_SOLID, 1, p.subtle);
+        HGDIOBJ old = SelectObject(dc, pen);
+        MoveToEx(dc, x - s, mid - dir * s / 2, nullptr);
+        LineTo(dc, x, mid + dir * s / 2);
+        LineTo(dc, x + s + 1, mid - dir * s / 2 - dir);
+        SelectObject(dc, old);
+        DeleteObject(pen);
+    }
+    HGDIOBJ oldFont = SelectObject(dc, reinterpret_cast<HGDIOBJ>(SendMessageW(header, WM_GETFONT, 0, 0)));
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, p.text);
+    const UINT align = (item.fmt & HDF_JUSTIFYMASK) == HDF_RIGHT ? DT_RIGHT : DT_LEFT;
+    DrawTextW(dc, text, -1, &t, align | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+    SelectObject(dc, oldFont);
+}
+
+// The header reports to the list view, so it is drawn from a subclass of the list.
+LRESULT CALLBACK themedListProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR) {
+    if (msg == WM_NOTIFY && reinterpret_cast<NMHDR*>(lp)->code == NM_CUSTOMDRAW &&
+        reinterpret_cast<NMHDR*>(lp)->hwndFrom == ListView_GetHeader(h)) {
+        auto* cd = reinterpret_cast<NMCUSTOMDRAW*>(lp);
+        if (cd->dwDrawStage == CDDS_PREPAINT) {
+            RECT all;
+            GetClientRect(cd->hdr.hwndFrom, &all);
+            SetDCBrushColor(cd->hdc, palette().window);
+            FillRect(cd->hdc, &all, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+            return CDRF_NOTIFYITEMDRAW;
+        }
+        if (cd->dwDrawStage == CDDS_ITEMPREPAINT) {
+            drawHeaderItem(cd->hdr.hwndFrom, *cd);
+            return CDRF_SKIPDEFAULT;
+        }
+    }
+    if (msg == WM_NCDESTROY) RemoveWindowSubclass(h, themedListProc, id);
+    return DefSubclassProc(h, msg, wp, lp);
+}
+} // namespace
+
+void themeList(HWND list) {
+    const Palette& p = palette();
+    SetWindowSubclass(list, themedListProc, 7, 0); // a repeat call only updates it
+    applyControlTheme(list, L"DarkMode_Explorer");
+    applyControlTheme(ListView_GetHeader(list), L"DarkMode_ItemsView");
+    ListView_SetBkColor(list, p.window);
+    ListView_SetTextBkColor(list, p.window);
+    ListView_SetTextColor(list, p.text);
 }
 
 bool Canvas::init() {
@@ -212,6 +284,8 @@ void drawIcon(Canvas& c, Icon icon, float x, float y, COLORREF col) {
             L(10, 1, 10, 4); L(10, 16, 10, 19); L(1, 10, 4, 10); L(16, 10, 19, 10);
             L(3.6f, 3.6f, 5.8f, 5.8f); L(14.2f, 14.2f, 16.4f, 16.4f); L(16.4f, 3.6f, 14.2f, 5.8f);
             L(5.8f, 14.2f, 3.6f, 16.4f); break;
+        case Icon::Scan: L(10, 2, 17, 5); L(17, 5, 16, 12); L(16, 12, 10, 18); L(10, 18, 4, 12); L(4, 12, 3, 5);
+            L(3, 5, 10, 2); L(7, 10, 9, 12); L(9, 12, 13, 8); break;
         case Icon::Lock: R(5, 9, 15, 17, 1.5f); L(7, 9, 7, 6); L(7, 6, 10, 3.5f); L(10, 3.5f, 13, 6); L(13, 6, 13, 9);
             break;
     }

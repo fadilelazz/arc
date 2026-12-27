@@ -21,6 +21,9 @@ void initDarkModeSupport();            // call once before creating windows
 void applyWindowTheme(HWND top);       // title bar + menus
 void applyControlTheme(HWND control, const wchar_t* darkClass);
 
+// Colours a report-style list view and draws its header with side padding.
+void themeList(HWND list);
+
 // One Direct2D context per process, bound to each window's back buffer while painting.
 class Canvas {
 public:
@@ -48,7 +51,7 @@ private:
     float width_ = 0, height_ = 0;
 };
 
-enum class Icon { Add, Extract, Test, View, Delete, Find, Info, Settings, Lock };
+enum class Icon { Add, Extract, Test, View, Delete, Find, Info, Settings, Lock, Scan };
 void drawIcon(Canvas& c, Icon icon, float x, float y, COLORREF color); // 20 x 20 box
 
 int scaled(HWND hwnd, int value); // 96-DPI units -> pixels

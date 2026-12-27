@@ -1,5 +1,6 @@
 // Open, list, test and extract.
 #include "sevenzip.h"
+#include "../common/sha256.h"
 #include <algorithm>
 #include <cwctype>
 #include <random>
@@ -147,6 +148,19 @@ std::string opText(Int32 r, bool encrypted) {
     return encrypted ? s + " (damaged, or wrong password)" : s;
 }
 
+// Hashes what would have been written; nothing touches the disk.
+Z7_CLASS_IMP_COM_1(HashSink, ISequentialOutStream)
+public:
+    Sha256 hash;
+    uint64_t size = 0;
+};
+Z7_COM7F_IMF(HashSink::Write(const void* data, UInt32 n, UInt32* processed)) {
+    hash.update(data, n);
+    size += n;
+    if (processed) *processed = n;
+    return S_OK;
+}
+
 // ---- Extract callback -------------------------------------------------------
 class ExtractCallback final : public IArchiveExtractCallback,
                               public ICryptoGetTextPassword,
@@ -164,13 +178,15 @@ public:
     fs::path dest, source; // source = archive file, for Mark-of-the-Web
     fs::path base;         // sanitised prefix removed from extracted paths
     Overwrite policy = Overwrite::Ask;
-    bool testing = false;
+    bool testing = false, hashing = false;
     Report report;
 
     ~ExtractCallback() { discard(); }
 
 private:
     void discard() {
+        sinkRef_.Release();
+        sink_ = nullptr;
         if (out_.impl) { out_.finish(); out_ = {}; }
         if (!temp_.empty()) {
             std::error_code ec;
@@ -183,6 +199,8 @@ private:
 
     Progress progress_;
     const Entry* current_ = nullptr;
+    HashSink* sink_ = nullptr;
+    CMyComPtr<ISequentialOutStream> sinkRef_;
     z::OutHandle out_;
     fs::path target_, temp_;
 };
@@ -256,7 +274,14 @@ Z7_COM7F_IMF(ExtractCallback::GetStream(UInt32 index, ISequentialOutStream** out
     try {
         if (index >= entries->size()) return E_FAIL;
         current_ = &(*entries)[index];
-        if (testing || askMode != NArchive::NExtract::NAskMode::kExtract) return S_OK;
+        if (askMode != NArchive::NExtract::NAskMode::kExtract) return S_OK;
+        if (hashing && !current_->isDir) {
+            sink_ = new HashSink;
+            sinkRef_ = sink_;
+            CMyComPtr<ISequentialOutStream> s = sinkRef_;
+            *outStream = s.Detach();
+        }
+        if (testing) return S_OK;
         return prepare(outStream);
     } catch (const std::exception& e) {
         if (current_) fail(e.what());
@@ -272,6 +297,8 @@ Z7_COM7F_IMF(ExtractCallback::SetOperationResult(Int32 result)) {
         const bool hadFile = out_.impl != nullptr;
         const bool written = hadFile && out_.finish();
         out_ = {};
+        if (sink_)
+            report.digests.push_back({current_->path, sink_->size, sink_->hash.hex(), result == Op::kOK});
         if (result != Op::kOK) {
             fail(opText(result, current_->encrypted));
         } else if (testing) {
@@ -311,7 +338,7 @@ struct Archive::Impl {
     std::vector<Entry> entries;
     bool verified = false, headerEncrypted = false;
     Report process(const fs::path& dest, Overwrite policy, std::vector<uint32_t> indices, bool test,
-                   const fs::path& base = {});
+                   const fs::path& base = {}, bool hash = false);
 
     ~Impl() {
         if (handler) handler->Close();
@@ -444,7 +471,7 @@ void Archive::Impl::verifyPassword(const std::vector<uint32_t>& indices) {
 }
 
 Report Archive::Impl::process(const fs::path& dest, Overwrite policy, std::vector<uint32_t> indices, bool test,
-                              const fs::path& base) {
+                              const fs::path& base, bool hash) {
     if (indices.empty())
         for (auto& e : entries) indices.push_back(e.index);
     std::sort(indices.begin(), indices.end());
@@ -459,6 +486,7 @@ Report Archive::Impl::process(const fs::path& dest, Overwrite policy, std::vecto
     c->secret = &secret;
     c->cb = &cb;
     c->testing = test;
+    c->hashing = hash;
     c->policy = policy;
     c->source = source;
     if (!base.empty()) c->base = base;
@@ -468,7 +496,8 @@ Report Archive::Impl::process(const fs::path& dest, Overwrite policy, std::vecto
         if (ec) throw Error(Status::Failed, "cannot create " + utf8(dest));
         c->dest = fs::absolute(dest);
     }
-    HRESULT hr = run(indices.data(), static_cast<UInt32>(indices.size()), test, c);
+    // Hashing needs the decoded bytes, so it runs as an extraction into HashSink.
+    HRESULT hr = run(indices.data(), static_cast<UInt32>(indices.size()), test && !hash, c);
     if ((cb.control && cb.control->cancel) || hr == E_ABORT) throw Error(Status::Cancelled, "cancelled");
     if (hr != S_OK) throw Error(Status::Failed, z::hresultText(hr));
     return c->report;
@@ -510,7 +539,14 @@ std::unique_ptr<Archive> Archive::open(const fs::path& file, const Callbacks& cb
 
 std::wstring Archive::format() const { return p_->format; }
 std::vector<Entry> Archive::list() const { return p_->entries; }
-Report Archive::test() { return p_->process({}, Overwrite::Skip, {}, true); }
+Report Archive::test(bool withSha256) { return p_->process({}, Overwrite::Skip, {}, true, {}, withSha256); }
+
+std::wstring Archive::comment() const {
+    if (p_->format == L"zip") return readZipComment(p_->file);
+    z::Prop c;
+    p_->handler->GetArchiveProperty(kpidComment, &c);
+    return c.str();
+}
 Report Archive::extract(const fs::path& destination, Overwrite policy, const std::vector<uint32_t>& indices,
                         const std::wstring& basePrefix) {
     fs::path base;

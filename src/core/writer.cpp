@@ -170,7 +170,12 @@ std::vector<fs::path> write7z(const fs::path& target, const std::vector<Item>& i
     if (format != Format::Tar) {
         static const uint32_t kLevels[] = {0, 1, 3, 5, 7, 9};
         Tuning t = autoTune(o.level, o.threads ? o.threads : cpuCount(), availableMemory());
-        if (o.dictionary) t.dictionary = o.dictionary;
+        if (o.dictionary) {
+            // A chosen dictionary changes the memory cost per thread.
+            t.dictionary = o.dictionary;
+            const uint64_t blocks = std::max<uint64_t>(1, availableMemory() / 2 / (o.dictionary * 20));
+            t.threads = static_cast<uint32_t>(std::min<uint64_t>(o.threads ? o.threads : cpuCount(), blocks * 2));
+        }
         std::vector<const wchar_t*> names;
         std::vector<std::unique_ptr<z::Prop>> values;
         auto set = [&](const wchar_t* n, auto v) {
@@ -314,6 +319,10 @@ Report createArchive(const fs::path& out, const std::vector<fs::path>& inputs, c
     if (o.volumeSize && (!container || o.volumeSize < 65536))
         throw Error(Status::Unsupported, "splitting needs .7z, .zip or .tar and volumes of at least 64 KB");
 
+    if (!o.comment.empty() && (o.format != Format::Zip || o.volumeSize || o.tarFirst))
+        throw Error(Status::Unsupported, "comments are only supported in unsplit .zip archives");
+    if (utf8(fs::path(o.comment)).size() > 65535) throw Error(Status::Failed, "the comment is too long");
+
     const fs::path target = fs::absolute(out);
     fs::path first = target;
     if (o.volumeSize) first += ".001";
@@ -348,6 +357,16 @@ Report createArchive(const fs::path& out, const std::vector<fs::path>& inputs, c
         made = {partial};
     } else {
         made = write7z(partial, payload, o.format, o, cb, report);
+    }
+
+    if (!o.comment.empty()) {
+        try {
+            writeZipComment(partial, o.comment);
+        } catch (...) {
+            std::error_code ec;
+            fs::remove(partial, ec);
+            throw;
+        }
     }
 
     // Publish under the final names only after everything was written.

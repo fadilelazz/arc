@@ -73,7 +73,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'could not create the sample archive' }
           foreach ($mode in 'light', 'dark') {
             $p = Start-Process dist\arc-gui.exe -ArgumentList '--selftest', 'shots\sample.7z', "shots\$mode.bmp", $mode -PassThru
-            if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "arc-gui hung ($mode)" }
+            if (-not $p.WaitForExit(90000)) { $p.Kill(); throw "arc-gui hung ($mode)" }
             if ($p.ExitCode -ne 0) { throw "arc-gui self test failed ($mode): exit code $($p.ExitCode)" }
           }
           Add-Type -AssemblyName System.Drawing
@@ -87,5 +87,5 @@ jobs:
         if: always()
         with:
           name: screenshots
-          path: shots/*.png
+          path: shots/*.png # main window and every dialog, light and dark
           if-no-files-found: ignore

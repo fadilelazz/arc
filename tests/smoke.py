@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """End-to-end tests of the arc CLI. Usage: python smoke.py <arc[.exe]> [path to 7z.dll / 7z.so]"""
-import filecmp, os, random, shutil, subprocess, sys, tarfile, tempfile, zipfile
+import filecmp, hashlib, os, random, shutil, subprocess, sys, tarfile, tempfile, zipfile
 from pathlib import Path
 
 ARC = str(Path(sys.argv[1]).resolve())
@@ -154,6 +154,26 @@ for label, name, make, pw2 in [("7z", "ed.7z", [], []), ("zip", "ed.zip", [], []
             check(f"edit {label}: names stay encrypted", rc == 2 and "random.bin" not in out, out)
 rc, out = arc("u", root / "a.tar.gz", extra)
 check("wrapped archive is not editable", rc == 2, out)
+
+# SHA-256 and comments
+rc, out = arc("sum", src / "sub" / "random.bin")
+check("sha256 of a file", hashlib.sha256((src / "sub" / "random.bin").read_bytes()).hexdigest() in out, out)
+for name, pw2 in [("a.7z", []), ("a.zip", []), ("encn.7z", pw), ("a.tar.gz", [])]:
+    rc, out = arc("t", root / name, "--sha256", *pw2)
+    ok = all(hashlib.sha256(f.read_bytes()).hexdigest() in out for f in src.rglob("*") if f.is_file())
+    check(f"per-file sha256 ({name})", rc == 0 and ok, out)
+note = "Release notes: héllo ✓"
+rc, out = arc("a", root / "c.zip", src, "--comment", note)
+rc2, out2 = arc("l", root / "c.zip")
+with zipfile.ZipFile(root / "c.zip") as z:
+    stored = z.comment.decode("utf-8")
+    intact = z.testzip() is None
+check("zip comment written and read", rc == 0 and stored == note and intact and note in out2, out + out2)
+arc("u", root / "c.zip", extra)
+with zipfile.ZipFile(root / "c.zip") as z:
+    check("zip comment survives editing", z.comment.decode("utf-8") == note and z.testzip() is None, repr(z.comment))
+rc, out = arc("a", root / "c.7z", src, "--comment", "x")
+check("7z comment refused", rc == 2 and not (root / "c.7z").exists(), out)
 
 # Damaged archive must fail
 bad = bytearray((root / "a.zip").read_bytes())

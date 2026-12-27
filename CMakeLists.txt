@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(arc VERSION 0.2.0 LANGUAGES C CXX)
+project(arc VERSION 0.3.0 LANGUAGES C CXX)
 if(WIN32)
   enable_language(RC)
 endif()
@@ -35,6 +35,8 @@ FetchContent_MakeAvailable(zstd)
 
 add_library(arccore STATIC
   src/common/platform.cpp
+  src/common/sha256.cpp
+  src/core/extras.cpp
   src/core/sevenzip.cpp
   src/core/reader.cpp
   src/core/writer.cpp)
@@ -68,8 +70,14 @@ endif()
 if(WIN32)
   add_executable(arc-gui WIN32
     src/ui/app.cpp
+    src/ui/archive_dialogs.cpp
     src/ui/bars.cpp
+    src/ui/dialog.cpp
     src/ui/dialogs.cpp
+    src/ui/pickers.cpp
+    src/ui/runner.cpp
+    src/ui/scan.cpp
+    src/ui/icon.rc
     src/ui/dragdrop.cpp
     src/ui/model.cpp
     src/ui/theme.cpp)

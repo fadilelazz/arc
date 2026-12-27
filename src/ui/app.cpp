@@ -3,6 +3,7 @@
 #include "dialogs.h"
 #include "dragdrop.h"
 #include "model.h"
+#include "scan.h"
 
 #include <windowsx.h>
 #include <commctrl.h>
@@ -20,7 +21,7 @@ namespace arc::ui {
 namespace {
 
 enum Command {
-    cmdAdd = 1, cmdExtract, cmdTest, cmdView, cmdDelete, cmdFind, cmdInfo, cmdSettings,
+    cmdAdd = 1, cmdExtract, cmdTest, cmdView, cmdDelete, cmdFind, cmdInfo, cmdSettings, cmdScan,
     cmdOpen = 100, cmdClose, cmdThemeSystem, cmdThemeLight, cmdThemeDark, cmdLowPriority
 };
 constexpr int kSearchId = 50;
@@ -28,16 +29,6 @@ constexpr UINT kDropped = WM_APP + 10;
 constexpr UINT_PTR kSearchTimer = 1, kStatusTimer = 2;
 const wchar_t* kRegKey = L"Software\\arc";
 
-std::wstring number(uint64_t n) {
-    std::wstring s = std::to_wstring(n);
-    for (int i = static_cast<int>(s.size()) - 3; i > 0; i -= 3) s.insert(static_cast<size_t>(i), L",");
-    return s;
-}
-std::wstring bytes(uint64_t n) {
-    wchar_t b[64] = L"";
-    StrFormatByteSizeW(static_cast<LONGLONG>(n), b, 64);
-    return b;
-}
 std::wstring dateText(uint64_t ticks) {
     if (!ticks) return {};
     FILETIME ft{static_cast<DWORD>(ticks), static_cast<DWORD>(ticks >> 32)};
@@ -77,12 +68,12 @@ public:
     bool create(int show);
     HWND window() const { return hwnd_; }
     bool handleKey(const MSG& m);
-    void open(const fs::path& file);
+    void open(const fs::path& file, std::optional<std::wstring> password = std::nullopt);
     int selfTest(const fs::path& archive, const fs::path& screenshot, bool dark);
 
 private:
     static LRESULT CALLBACK proc(HWND, UINT, WPARAM, LPARAM);
-    static LRESULT CALLBACK listProc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
+    static LRESULT CALLBACK searchProc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
     LRESULT message(UINT, WPARAM, LPARAM);
     LRESULT listNotify(NMHDR*);
 
@@ -108,8 +99,10 @@ private:
     void addInto(const std::vector<fs::path>& inputs);
     void createNew(const std::vector<fs::path>& inputs);
     void extractCommand();
-    void extractTo(const fs::path& destination, const std::vector<int>& nodes);
+    void extractTo(const fs::path& destination, const std::vector<int>& nodes, Overwrite overwrite);
     void testArchive();
+    void scanFiles();
+    bool saveComment(HWND from, const std::wstring& text);
     void viewSelected();
     void deleteSelected();
     void showInfo();
@@ -144,6 +137,7 @@ private:
 bool App::create(int show) {
     setThemeChoice(static_cast<ThemeChoice>((std::min)(readSetting(L"Theme", 0), DWORD{2})));
     runner_.lowPriority = readSetting(L"LowPriority", 0) != 0;
+    runner_.onLowPriority = [](bool low) { writeSetting(L"LowPriority", low); };
     runner_.password = [this](int attempt) -> std::optional<std::wstring> {
         if (attempt == 0 && password_) return password_;
         if (quiet_) return std::nullopt;
@@ -152,13 +146,19 @@ bool App::create(int show) {
         return p;
     };
 
-    WNDCLASSW wc{};
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof wc;
     wc.lpfnWndProc = proc;
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    auto icon = [&](int metric) {
+        const int size = GetSystemMetrics(metric);
+        return static_cast<HICON>(LoadImageW(wc.hInstance, MAKEINTRESOURCEW(1), IMAGE_ICON, size, size, LR_SHARED));
+    };
+    wc.hIcon = icon(SM_CXICON);
+    wc.hIconSm = icon(SM_CXSMICON);
     wc.lpszClassName = L"ArcMain";
-    RegisterClassW(&wc);
+    RegisterClassExW(&wc);
     const UINT dpi = GetDpiForSystem();
     hwnd_ = CreateWindowExW(0, L"ArcMain", L"arc", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT,
                             MulDiv(980, dpi, 96), MulDiv(620, dpi, 96), nullptr, nullptr, wc.hInstance, this);
@@ -173,14 +173,13 @@ bool App::create(int show) {
 
     search_ = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL, 0, 0, 0,
                               0, hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kSearchId)), wc.hInstance, nullptr);
-    SendMessageW(search_, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"Search  (* and ? work)"));
+    SetWindowSubclass(search_, searchProc, 2, 0);
 
     list_ = CreateWindowExW(0, WC_LISTVIEWW, L"",
                             WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_REPORT | LVS_OWNERDATA | LVS_SHOWSELALWAYS |
                                 LVS_SHAREIMAGELISTS,
                             0, 0, 0, 0, hwnd_, nullptr, wc.hInstance, nullptr);
     ListView_SetExtendedListViewStyle(list_, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_HEADERDRAGDROP);
-    SetWindowSubclass(list_, listProc, 1, reinterpret_cast<DWORD_PTR>(this));
     columnDpi_ = GetDpiForWindow(hwnd_);
     SHFILEINFOW info{};
     auto images = reinterpret_cast<HIMAGELIST>(SHGetFileInfoW(L"x", FILE_ATTRIBUTE_NORMAL, &info, sizeof info,
@@ -231,12 +230,8 @@ void App::applyTheme() {
     refreshPalette();
     const Palette& p = palette();
     applyWindowTheme(hwnd_);
-    applyControlTheme(list_, L"DarkMode_Explorer");
-    applyControlTheme(ListView_GetHeader(list_), L"DarkMode_ItemsView");
+    themeList(list_);
     applyControlTheme(search_, L"DarkMode_CFD");
-    ListView_SetBkColor(list_, p.window);
-    ListView_SetTextBkColor(list_, p.window);
-    ListView_SetTextColor(list_, p.text);
     if (editBrush_) DeleteObject(editBrush_);
     editBrush_ = CreateSolidBrush(p.window);
     RedrawWindow(hwnd_, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME);
@@ -296,6 +291,7 @@ void App::updateChrome() {
     toolbar_.set({{L"Add", cmdAdd, Icon::Add, true},
                   {L"Extract", cmdExtract, Icon::Extract, open},
                   {L"Test", cmdTest, Icon::Test, open},
+                  {L"Scan", cmdScan, Icon::Scan, open},
                   {L"View", cmdView, Icon::View, open},
                   {L"Delete", cmdDelete, Icon::Delete, open && editable_},
                   {L"Find", cmdFind, Icon::Find, open},
@@ -446,18 +442,23 @@ LRESULT App::listNotify(NMHDR* hdr) {
     return 0;
 }
 
-// The header reports to the list view, so its dark text colour is set here.
-LRESULT CALLBACK App::listProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR) {
-    if (msg == WM_NOTIFY && reinterpret_cast<NMHDR*>(lp)->code == NM_CUSTOMDRAW) {
-        auto* cd = reinterpret_cast<NMCUSTOMDRAW*>(lp);
-        if (cd->dwDrawStage == CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW;
-        if (cd->dwDrawStage == CDDS_ITEMPREPAINT) {
-            SetTextColor(cd->hdc, palette().text);
-            return CDRF_DODEFAULT;
-        }
+// The cue banner's grey cannot be changed and is faint in dark mode, so the hint is drawn here.
+LRESULT CALLBACK App::searchProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR) {
+    if (msg == WM_NCDESTROY) RemoveWindowSubclass(h, searchProc, id);
+    const LRESULT r = DefSubclassProc(h, msg, wp, lp);
+    if (msg == WM_PAINT && !GetWindowTextLengthW(h)) {
+        HDC dc = GetDC(h);
+        RECT rc;
+        GetClientRect(h, &rc);
+        rc.left += scaled(h, 4);
+        HGDIOBJ old = SelectObject(dc, reinterpret_cast<HGDIOBJ>(SendMessageW(h, WM_GETFONT, 0, 0)));
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, palette().dark ? RGB(190, 190, 190) : RGB(96, 96, 96));
+        DrawTextW(dc, L"Search  (* and ? work)", -1, &rc, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+        SelectObject(dc, old);
+        ReleaseDC(h, dc);
     }
-    if (msg == WM_NCDESTROY) RemoveWindowSubclass(h, listProc, id);
-    return DefSubclassProc(h, msg, wp, lp);
+    return r;
 }
 
 // ---- Actions ----------------------------------------------------------------
@@ -480,11 +481,10 @@ void App::report(const Report& r, const std::wstring& success) {
         if (!success.empty()) choose(hwnd_, success, L"", {L"OK"});
         return;
     }
-    std::wstring text;
-    for (size_t i = 0; i < r.problems.size() && i < 12; ++i)
-        text += displayName(r.problems[i].path) + L": " + widen(r.problems[i].reason) + L"\n";
-    if (r.problems.size() > 12) text += L"... and " + number(r.problems.size() - 12) + L" more";
-    choose(hwnd_, number(r.problems.size()) + L" problem(s)", text, {L"OK"});
+    std::vector<Row> rows;
+    for (auto& p : r.problems) rows.push_back({{displayName(p.path), widen(p.reason)}});
+    showReport(hwnd_, L"Problems", number(r.problems.size()) + L" item(s) had problems.",
+               {{L"File", 430}, {L"Problem", 420}}, rows);
 }
 
 fs::path App::newTempDir() {
@@ -527,9 +527,9 @@ void App::unload() {
     folder_ = Model::kRoot;
 }
 
-void App::open(const fs::path& file) {
+void App::open(const fs::path& file, std::optional<std::wstring> password) {
     const auto previous = password_;
-    password_.reset();
+    password_ = std::move(password);
     SetWindowTextW(search_, L"");
     KillTimer(hwnd_, kSearchTimer);
     if (!guard([&] { load(file); })) password_ = previous;
@@ -539,14 +539,18 @@ void App::open(const fs::path& file) {
 
 void App::createNew(const std::vector<fs::path>& inputs) {
     if (inputs.empty()) return;
-    const std::wstring name = (inputs.size() == 1 ? stemOf(inputs[0]) : inputs[0].parent_path().filename().wstring());
-    const auto out = pickSaveArchive(hwnd_, (name.empty() ? L"archive" : name) + L".7z");
-    if (!out) return;
-    CreateOptions options;
-    if (!formatFromName(*out, options)) throw Error(Status::Unsupported, "unknown archive extension");
+    const std::wstring name = inputs.size() == 1 ? stemOf(inputs[0]) : inputs[0].parent_path().filename().wstring();
+    const fs::path suggested = inputs[0].parent_path() / ((name.empty() ? L"archive" : name) + L".7z");
+    const auto request = showAddDialog(hwnd_, inputs, suggested);
+    if (!request) return;
     Report r;
-    runner_.run(hwnd_, L"Compressing", [&] { r = createArchive(*out, inputs, options, runner_.callbacks()); });
-    open(*out);
+    runner_.run(hwnd_, L"Compressing",
+                [&] { r = createArchive(request->out, inputs, request->options, runner_.callbacks()); });
+    fs::path made = request->out;
+    if (request->options.volumeSize) made += L".001";
+    std::optional<std::wstring> known; // do not ask again for the password just chosen
+    if (!request->options.password.empty()) known = request->options.password;
+    open(made, known);
     report(r, L"");
 }
 
@@ -592,35 +596,111 @@ void App::add(std::vector<fs::path> inputs) {
 }
 
 // Extracts the given nodes (empty = everything), relative to the folder being viewed.
-void App::extractTo(const fs::path& destination, const std::vector<int>& nodes) {
+void App::extractTo(const fs::path& destination, const std::vector<int>& nodes, Overwrite overwrite) {
     if (!archive_) return;
     const std::vector<uint32_t> indices = model_.indices(nodes);
     if (!nodes.empty() && indices.empty()) return;
     const std::wstring base = nodes.empty() ? L"" : model_.path(folder_);
     Report r;
-    runner_.run(hwnd_, L"Extracting",
-                [&] { r = archive_->extract(destination, Overwrite::Ask, indices, base); });
+    runner_.run(hwnd_, L"Extracting", [&] { r = archive_->extract(destination, overwrite, indices, base); });
     report(r, L"");
 }
 
 void App::extractCommand() {
     if (!archive_) return;
     const auto nodes = selection();
-    const std::wstring name = stemOf(file_);
-    const std::wstring what = nodes.empty() ? L"Extract everything" : L"Extract " + number(nodes.size()) + L" item(s)";
-    const int c = choose(hwnd_, what, file_.parent_path().wstring(),
-                         {L"Extract here", L"Extract to " + name + L"\\", L"Extract to..."});
-    if (c == 0) extractTo(file_.parent_path(), nodes);
-    if (c == 1) extractTo(file_.parent_path() / name, nodes);
-    if (c == 2)
-        if (auto f = pickFolder(hwnd_, L"Extract to")) extractTo(*f, nodes);
+    const auto request = showExtractDialog(hwnd_, file_, stemOf(file_), nodes.size());
+    if (!request) return;
+    extractTo(request->destination, request->selectedOnly ? nodes : std::vector<int>{}, request->overwrite);
+    if (request->openAfter)
+        ShellExecuteW(hwnd_, L"explore", request->destination.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
 
 void App::testArchive() {
     if (!archive_) return;
+    const int mode = choose(hwnd_, L"Test the archive",
+                            L"A full report also calculates the SHA-256 of every file, which takes a little longer.",
+                            {L"Quick test (CRC)", L"Full report (SHA-256)", L"Cancel"});
+    if (mode != 0 && mode != 1) return;
     Report r;
-    runner_.run(hwnd_, L"Testing", [&] { r = archive_->test(); });
-    report(r, L"No errors found in " + number(r.ok) + L" item(s).");
+    runner_.run(hwnd_, L"Testing", [&] { r = archive_->test(mode == 1); });
+
+    std::map<std::wstring, std::string> reasons;
+    for (auto& p : r.problems) reasons[p.path] = p.reason;
+    std::vector<Row> rows;
+    for (auto& d : r.digests) {
+        const auto bad = reasons.find(d.path);
+        rows.push_back({{displayName(d.path), d.ok ? L"OK" : L"FAILED" + (bad == reasons.end() ? L"" : L": " + widen(bad->second)),
+                         bytes(d.size), widen(d.sha256)}});
+        reasons.erase(d.path);
+    }
+    for (auto& [path, why] : reasons) rows.push_back({{displayName(path), L"FAILED: " + widen(why), L"", L""}});
+    if (mode == 0) // the quick test keeps no per-file digest; list what was checked
+        for (auto& e : model_.entries())
+            if (!e.isDir && !std::any_of(r.problems.begin(), r.problems.end(), [&](auto& p) { return p.path == e.path; })) {
+                wchar_t crc[16] = L"";
+                if (e.crc) swprintf(crc, 16, L"%08X", *e.crc);
+                rows.push_back({{displayName(e.path), L"OK", bytes(e.size), crc}});
+            }
+    const std::wstring verdict =
+        r.problems.empty() ? L"PASSED: " + number(r.ok) + L" item(s) verified, no errors found."
+                           : L"FAILED: " + number(r.problems.size()) + L" problem(s), " + number(r.ok) + L" item(s) passed.";
+    showReport(hwnd_, L"Test report", verdict,
+               {{L"File", 250}, {L"Result", 110}, {L"Size", 80}, {mode == 1 ? L"SHA-256" : L"CRC32", 440}}, rows);
+}
+
+void App::scanFiles() {
+    if (!archive_) return;
+    const auto nodes = selection();
+    const auto indices = model_.indices(nodes);
+    if (!nodes.empty() && indices.empty()) return;
+    const std::wstring base = nodes.empty() ? L"" : model_.path(folder_);
+    const fs::path dir = newTempDir();
+    // Files are removed again however the scan ends.
+    struct Cleanup {
+        fs::path dir;
+        ~Cleanup() { std::error_code ec; fs::remove_all(dir, ec); }
+    } cleanup{dir};
+
+    Report r;
+    ScanResult scan;
+    size_t expected = 0, missing = 0;
+    runner_.run(hwnd_, L"Extracting for the scan",
+                [&] { r = archive_->extract(dir, Overwrite::Rename, indices, base); });
+    runner_.run(hwnd_, L"Scanning with Microsoft Defender", [&] { scan = defenderScan(dir, runner_.control); });
+
+    // Real-time protection may delete a threat as soon as it is written.
+    std::error_code ec;
+    size_t present = 0;
+    for (fs::recursive_directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
+        present += it->is_regular_file(ec);
+    const auto& entries = model_.entries();
+    if (indices.empty())
+        expected = static_cast<size_t>(std::count_if(entries.begin(), entries.end(), [](auto& e) { return !e.isDir; }));
+    else
+        for (uint32_t i : indices)
+            for (auto& e : entries)
+                if (e.index == i) { expected += !e.isDir; break; }
+    missing = expected > present ? expected - present : 0;
+
+    std::vector<Row> rows;
+    for (auto& p : r.problems) rows.push_back({{L"Not scanned: " + displayName(p.path) + L" (" + widen(p.reason) + L")"}});
+    std::wstring line;
+    for (wchar_t c : scan.output + L"\n") {
+        if (c == L'\r') continue;
+        if (c != L'\n') { line += c; continue; }
+        if (!line.empty()) rows.push_back({{displayName(line)}});
+        line.clear();
+    }
+    std::wstring verdict;
+    if (scan.exitCode != 0)
+        verdict = L"WARNING: Defender found a threat or could not finish. Do not open these files before reading the details.";
+    else if (missing || !r.problems.empty())
+        verdict = L"INCOMPLETE: " + number((std::max)(missing, r.problems.size())) +
+                  L" file(s) could not be scanned (blocked, removed or not extractable). Treat the archive as unsafe.";
+    else
+        verdict = L"No threats found by Microsoft Defender in " + number(present) + L" file(s).";
+    showReport(hwnd_, L"Virus scan", verdict, {{L"Details", 1200}}, rows);
 }
 
 void App::viewSelected() {
@@ -680,6 +760,21 @@ void App::deleteSelected() {
     report(r, L"");
 }
 
+bool App::saveComment(HWND from, const std::wstring& text) {
+    const fs::path file = file_;
+    const std::wstring folder = model_.path(folder_);
+    bool saved = false;
+    archive_.reset(); // the file must be closed before it can be replaced
+    guard([&] {
+        runner_.run(from, L"Saving comment", [&] { replaceZipComment(file, text); });
+        saved = true;
+    });
+    if (!guard([&] { load(file); folder_ = model_.find(folder); })) unload();
+    updateChrome();
+    refill();
+    return saved;
+}
+
 void App::showInfo() {
     if (!archive_) return;
     const auto& entries = model_.entries();
@@ -695,20 +790,40 @@ void App::showInfo() {
     }
     std::error_code ec;
     const uint64_t onDisk = fs::file_size(file_, ec), total = model_.totalSize();
-    std::wstring t = L"Format: " + format_ + L"\nFiles: " + number(model_.fileCount()) + L"\nFolder entries: " +
-                     number(folders) + L"\nUnpacked size: " + bytes(total) + L"\nPacked size: " + bytes(packed) +
-                     L"\nSize on disk: " + bytes(onDisk);
-    if (total) t += L"\nRatio: " + std::to_wstring(onDisk * 100 / total) + L"%";
-    t += L"\nEncrypted items: " + number(encrypted);
-    t += L"\nMethod: ";
-    for (size_t i = 0; i < methods.size(); ++i) t += (i ? L", " : L"") + displayName(methods[i]);
+    std::wstring method;
+    for (size_t i = 0; i < methods.size(); ++i) method += (i ? L", " : L"") + displayName(methods[i]);
+
+    InfoRequest info;
+    info.title = L"Archive info - " + displayName(file_.filename().wstring());
+    info.properties = {{L"Location", file_.parent_path().wstring()},
+                       {L"Format", format_},
+                       {L"Files", number(model_.fileCount())},
+                       {L"Folder entries", number(folders)},
+                       {L"Unpacked size", bytes(total)},
+                       {L"Packed size", bytes(packed)},
+                       {L"Size on disk", bytes(onDisk)},
+                       {L"Ratio", total ? std::to_wstring(onDisk * 100 / total) + L"%" : L""},
+                       {L"Encrypted items", number(encrypted)},
+                       {L"Method", method}};
     const auto nodes = selection();
     if (nodes.size() == 1) {
         const Node& n = model_.node(nodes[0]);
-        t += L"\n\nSelected: " + displayName(n.name) + L"\nSize: " + bytes(n.size) + L"\nCRC32: " +
-             (n.crc ? cell(n, Column::Crc) : L"not stored");
+        info.properties.push_back({L"Selected", displayName(n.name)});
+        info.properties.push_back({L"Selected size", bytes(n.size)});
+        info.properties.push_back({L"Selected CRC32", n.crc ? cell(n, Column::Crc) : L"not stored"});
     }
-    choose(hwnd_, displayName(file_.filename().wstring()), t, {L"Close"});
+    info.comment = archive_->comment();
+    info.canEditComment = editable_ && format_ == L"zip";
+    info.sha256 = [this](HWND from) -> std::optional<std::wstring> {
+        std::string hash;
+        const fs::path file = file_;
+        if (!guard([&] { runner_.run(from, L"Calculating SHA-256",
+                                     [&] { hash = sha256File(file, runner_.callbacks()); }); }))
+            return std::nullopt;
+        return widen(hash);
+    };
+    info.saveComment = [this](HWND from, const std::wstring& text) { return saveComment(from, text); };
+    showInfoDialog(hwnd_, info);
 }
 
 void App::showSettings() {
@@ -787,6 +902,7 @@ void App::command(int id) {
             case cmdAdd: add({}); break;
             case cmdExtract: extractCommand(); break;
             case cmdTest: testArchive(); break;
+            case cmdScan: scanFiles(); break;
             case cmdView: viewSelected(); break;
             case cmdDelete: deleteSelected(); break;
             case cmdFind: SetFocus(search_); SendMessageW(search_, EM_SETSEL, 0, -1); break;
@@ -854,7 +970,10 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
             SetBkColor(reinterpret_cast<HDC>(wp), palette().window);
             return reinterpret_cast<LRESULT>(editBrush_);
         case WM_COMMAND:
-            if (LOWORD(wp) == kSearchId && HIWORD(wp) == EN_CHANGE) SetTimer(hwnd_, kSearchTimer, 120, nullptr);
+            if (LOWORD(wp) == kSearchId && HIWORD(wp) == EN_CHANGE) {
+                InvalidateRect(search_, nullptr, TRUE); // removes the painted hint
+                SetTimer(hwnd_, kSearchTimer, 120, nullptr);
+            }
             return 0;
         case WM_TIMER:
             KillTimer(hwnd_, wp);
@@ -913,36 +1032,6 @@ LRESULT CALLBACK App::proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 // ---- Self test (used by CI) -------------------------------------------------
-bool saveBitmap(HWND h, const fs::path& out) {
-    RECT r;
-    GetWindowRect(h, &r);
-    const int w = r.right - r.left, ht = r.bottom - r.top;
-    HDC screen = GetDC(nullptr), mem = CreateCompatibleDC(screen);
-    BITMAPINFO bi{};
-    bi.bmiHeader = {sizeof(BITMAPINFOHEADER), w, ht, 1, 32, BI_RGB, 0, 0, 0, 0, 0};
-    void* pixels = nullptr;
-    HBITMAP bmp = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &pixels, nullptr, 0);
-    bool ok = false;
-    if (bmp) {
-        HGDIOBJ old = SelectObject(mem, bmp);
-        PrintWindow(h, mem, 2 /* PW_RENDERFULLCONTENT */);
-        GdiFlush();
-        const DWORD size = static_cast<DWORD>(w) * static_cast<DWORD>(ht) * 4;
-        BITMAPFILEHEADER fh{};
-        fh.bfType = 0x4D42;
-        fh.bfOffBits = sizeof fh + sizeof(BITMAPINFOHEADER);
-        fh.bfSize = fh.bfOffBits + size;
-        File f;
-        ok = f.create(out) && f.write(&fh, sizeof fh) && f.write(&bi.bmiHeader, sizeof(BITMAPINFOHEADER)) &&
-             f.write(pixels, size);
-        SelectObject(mem, old);
-        DeleteObject(bmp);
-    }
-    DeleteDC(mem);
-    ReleaseDC(nullptr, screen);
-    return ok;
-}
-
 int App::selfTest(const fs::path& archive, const fs::path& screenshot, bool dark) {
     quiet_ = true;
     setThemeChoice(dark ? ThemeChoice::Dark : ThemeChoice::Light);
@@ -961,7 +1050,33 @@ int App::selfTest(const fs::path& archive, const fs::path& screenshot, bool dark
         Sleep(10);
     }
     if (ListView_GetItemCount(list_) != static_cast<int>(rows_.size())) return 3;
-    return screenshot.empty() || saveBitmap(hwnd_, screenshot) ? 0 : 4;
+    if (screenshot.empty()) return 0;
+    if (!saveWindowBitmap(hwnd_, screenshot.c_str())) return 4;
+
+    // Every dialog is opened once and photographed, which also catches crashes in them.
+    const fs::path folder = screenshot.parent_path(), mode = screenshot.stem();
+    auto next = [&](const wchar_t* name) {
+        Dialog::testShot = (folder / (mode.wstring() + L"-" + name + L".bmp")).wstring();
+    };
+    next(L"add");
+    showAddDialog(hwnd_, {archive}, folder / L"example.7z");
+    next(L"extract");
+    showExtractDialog(hwnd_, file_, stemOf(file_), 2);
+    next(L"password");
+    askPassword(hwnd_, false);
+    next(L"overwrite");
+    askOverwrite(hwnd_, archive);
+    next(L"progress");
+    showProgressSample(hwnd_);
+    next(L"info");
+    showInfo();
+    next(L"report");
+    showReport(hwnd_, L"Test report", L"PASSED: 2 item(s) verified, no errors found.",
+               {{L"File", 250}, {L"Result", 110}, {L"Size", 80}, {L"SHA-256", 440}},
+               {{{L"readme.txt", L"OK", L"1 KB", std::wstring(64, L'a')}},
+                {{L"src\\main.cpp", L"OK", L"4 KB", std::wstring(64, L'b')}}});
+    Dialog::testShot.clear();
+    return 0;
 }
 } // namespace
 } // namespace arc::ui
