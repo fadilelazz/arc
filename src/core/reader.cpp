@@ -6,6 +6,41 @@
 
 namespace arc {
 namespace {
+std::wstring lowerName(std::wstring s) {
+    for (auto& c : s) c = static_cast<wchar_t>(std::towlower(c));
+    return s;
+}
+}
+// ---- Output path safety -----------------------------------------------------
+// Turns an archive path into a relative path that cannot leave the destination.
+std::optional<fs::path> safeRelativePath(const std::wstring& raw) {
+    fs::path out;
+    std::wstring part;
+    auto flush = [&]() -> bool {
+        if (part == L"..") return false;
+        for (auto& c : part)
+            if (c < 32 || std::wstring(L"<>:\"|?*").find(c) != std::wstring::npos) c = L'_';
+        while (!part.empty() && (part.back() == L'.' || part.back() == L' ')) part.pop_back();
+        if (!part.empty()) {
+            std::wstring stem = lowerName(part.substr(0, part.find(L'.')));
+            while (!stem.empty() && stem.back() == L' ') stem.pop_back();
+            bool device = stem == L"con" || stem == L"prn" || stem == L"aux" || stem == L"nul" ||
+                          (stem.size() == 4 && (stem.compare(0, 3, L"com") == 0 || stem.compare(0, 3, L"lpt") == 0) &&
+                           std::iswdigit(stem[3]));
+            out /= fs::path(device ? L"_" + part : part);
+        }
+        part.clear();
+        return true;
+    };
+    for (wchar_t c : raw) {
+        if (c == L'/' || c == L'\\') { if (!flush()) return std::nullopt; }
+        else part += c;
+    }
+    if (!flush() || out.empty()) return std::nullopt;
+    return out;
+}
+
+namespace {
 
 constexpr int kPasswordAttempts = 3;
 namespace Op = NArchive::NExtract::NOperationResult;
@@ -79,35 +114,6 @@ Z7_COM7F_IMF(OpenCallback::CryptoGetTextPassword(BSTR* password)) {
     try { return secret->give(password); } catch (...) { return E_FAIL; }
 }
 
-// ---- Output path safety -----------------------------------------------------
-// Turns an archive path into a relative path that cannot leave the destination.
-std::optional<fs::path> safeRelative(const std::wstring& raw) {
-    fs::path out;
-    std::wstring part;
-    auto flush = [&]() -> bool {
-        if (part == L"..") return false;
-        for (auto& c : part)
-            if (c < 32 || std::wstring(L"<>:\"|?*").find(c) != std::wstring::npos) c = L'_';
-        while (!part.empty() && (part.back() == L'.' || part.back() == L' ')) part.pop_back();
-        if (!part.empty()) {
-            std::wstring stem = lower(part.substr(0, part.find(L'.')));
-            while (!stem.empty() && stem.back() == L' ') stem.pop_back();
-            bool device = stem == L"con" || stem == L"prn" || stem == L"aux" || stem == L"nul" ||
-                          (stem.size() == 4 && (stem.compare(0, 3, L"com") == 0 || stem.compare(0, 3, L"lpt") == 0) &&
-                           std::iswdigit(stem[3]));
-            out /= fs::path(device ? L"_" + part : part);
-        }
-        part.clear();
-        return true;
-    };
-    for (wchar_t c : raw) {
-        if (c == L'/' || c == L'\\') { if (!flush()) return std::nullopt; }
-        else part += c;
-    }
-    if (!flush() || out.empty()) return std::nullopt;
-    return out;
-}
-
 // Rejects a target whose parent chain inside dest goes through a link or junction.
 bool parentsArePlain(const fs::path& dest, const fs::path& rel) {
     fs::path p = dest;
@@ -156,6 +162,7 @@ public:
     Secret* secret = nullptr;
     const Callbacks* cb = nullptr;
     fs::path dest, source; // source = archive file, for Mark-of-the-Web
+    fs::path base;         // sanitised prefix removed from extracted paths
     Overwrite policy = Overwrite::Ask;
     bool testing = false;
     Report report;
@@ -196,8 +203,19 @@ Z7_COM7F_IMF(ExtractCallback::SetRatioInfo(const UInt64* in, const UInt64* out))
 }
 
 HRESULT ExtractCallback::prepare(ISequentialOutStream** outStream) {
-    auto rel = safeRelative(current_->path);
+    auto rel = safeRelativePath(current_->path);
     if (!rel) { fail("unsafe path, not extracted"); return S_OK; }
+    if (!base.empty()) {
+        auto r = rel->begin();
+        auto b = base.begin();
+        while (b != base.end() && r != rel->end() && *b == *r) { ++b; ++r; }
+        if (b == base.end()) {
+            fs::path rest;
+            for (; r != rel->end(); ++r) rest /= *r;
+            if (rest.empty()) return S_OK; // the base folder itself
+            *rel = rest;
+        }
+    }
     if (current_->isLink) { fail("link entry, not extracted"); return S_OK; }
     if (!parentsArePlain(dest, *rel)) { fail("destination folder is a link, not extracted"); return S_OK; }
     target_ = dest / *rel;
@@ -291,7 +309,9 @@ struct Archive::Impl {
     std::wstring format;
     CMyComPtr<IInArchive> handler;
     std::vector<Entry> entries;
-    bool verified = false;
+    bool verified = false, headerEncrypted = false;
+    Report process(const fs::path& dest, Overwrite policy, std::vector<uint32_t> indices, bool test,
+                   const fs::path& base = {});
 
     ~Impl() {
         if (handler) handler->Close();
@@ -309,7 +329,6 @@ struct Archive::Impl {
         return handler->Extract(idx, count, test ? 1 : 0, ref);
     }
     void verifyPassword(const std::vector<uint32_t>& indices);
-    Report process(const fs::path& dest, Overwrite policy, std::vector<uint32_t> indices, bool test);
 };
 
 void Archive::Impl::openFile() {
@@ -356,6 +375,7 @@ void Archive::Impl::openFile() {
             if (hr == S_OK) {
                 handler = a;
                 format = info->name;
+                headerEncrypted = secret.asked;
                 return;
             }
             if (hr == E_OUTOFMEMORY) throw Error(Status::Failed, "not enough memory");
@@ -399,6 +419,8 @@ void Archive::Impl::readEntries() {
 // Tries the first encrypted item in memory before anything is written to disk.
 void Archive::Impl::verifyPassword(const std::vector<uint32_t>& indices) {
     if (verified) return;
+    secret.refused = false; // a previous operation may have been cancelled at the prompt
+    secret.attempt = 0;
     UInt32 probe = 0;
     bool found = false;
     for (uint32_t i : indices)
@@ -421,7 +443,8 @@ void Archive::Impl::verifyPassword(const std::vector<uint32_t>& indices) {
     }
 }
 
-Report Archive::Impl::process(const fs::path& dest, Overwrite policy, std::vector<uint32_t> indices, bool test) {
+Report Archive::Impl::process(const fs::path& dest, Overwrite policy, std::vector<uint32_t> indices, bool test,
+                              const fs::path& base) {
     if (indices.empty())
         for (auto& e : entries) indices.push_back(e.index);
     std::sort(indices.begin(), indices.end());
@@ -438,6 +461,7 @@ Report Archive::Impl::process(const fs::path& dest, Overwrite policy, std::vecto
     c->testing = test;
     c->policy = policy;
     c->source = source;
+    if (!base.empty()) c->base = base;
     if (!test) {
         std::error_code ec;
         fs::create_directories(dest, ec);
@@ -487,7 +511,65 @@ std::unique_ptr<Archive> Archive::open(const fs::path& file, const Callbacks& cb
 std::wstring Archive::format() const { return p_->format; }
 std::vector<Entry> Archive::list() const { return p_->entries; }
 Report Archive::test() { return p_->process({}, Overwrite::Skip, {}, true); }
-Report Archive::extract(const fs::path& destination, Overwrite policy, const std::vector<uint32_t>& indices) {
-    return p_->process(destination, policy, indices, false);
+Report Archive::extract(const fs::path& destination, Overwrite policy, const std::vector<uint32_t>& indices,
+                        const std::wstring& basePrefix) {
+    fs::path base;
+    if (!basePrefix.empty()) base = safeRelativePath(basePrefix).value_or(fs::path());
+    return p_->process(destination, policy, indices, false, base);
+}
+
+bool Archive::editable() const {
+    const std::wstring ext = lower(p_->source.extension().wstring());
+    return p_->tempDir.empty() && ((p_->format == L"7z" && ext == L".7z") || (p_->format == L"zip" && ext == L".zip") ||
+                                   (p_->format == L"tar" && ext == L".tar"));
+}
+
+Report Archive::update(const fs::path& file, const std::vector<uint32_t>& remove, const std::vector<fs::path>& add,
+                       const std::wstring& folder, const Callbacks& cb) {
+    const fs::path original = fs::absolute(file);
+    fs::path partial = original;
+    partial += ".arc-part";
+    Report report;
+    try {
+        auto archive = open(original, cb);
+        Impl& p = *archive->p_;
+        if (!archive->editable()) throw Error(Status::Unsupported, "this archive type cannot be changed");
+        z::Rewrite job;
+        CMyComPtr<IOutArchive> out;
+        p.handler->QueryInterface(IID_IOutArchive, reinterpret_cast<void**>(&out));
+        if (!out) throw Error(Status::Unsupported, "this archive cannot be changed");
+        std::vector<uint32_t> encrypted;
+        for (auto& e : p.entries)
+            if (e.encrypted) encrypted.push_back(e.index);
+        if (p.headerEncrypted || !encrypted.empty()) {
+            // New files get the same password, so it must be known and correct first.
+            p.verifyPassword(encrypted);
+            if (!p.secret.value) {
+                BSTR b = nullptr;
+                if (p.secret.give(&b) != S_OK) p.secret.fail();
+                SysFreeString(b);
+            }
+            job.password = *p.secret.value;
+        }
+        job.handler = out;
+        job.format = p.format;
+        job.entries = &p.entries;
+        job.remove = remove;
+        job.add = add;
+        job.folder = folder;
+        job.headerEncrypted = p.headerEncrypted;
+        report = z::rewrite(job, original, partial, cb);
+        out.Release();
+        archive.reset(); // closes the original so it can be replaced
+        propagateMarkOfTheWeb(original, partial);
+        std::error_code ec;
+        fs::rename(partial, original, ec);
+        if (ec) throw Error(Status::Failed, "cannot replace " + utf8(original) + " (in use or read-only?)");
+    } catch (...) {
+        std::error_code ec;
+        fs::remove(partial, ec);
+        throw;
+    }
+    return report;
 }
 }

@@ -76,8 +76,17 @@ public:
     std::wstring format() const;
     std::vector<Entry> list() const;
     Report test();
-    // indices empty = everything.
-    Report extract(const fs::path& destination, Overwrite policy, const std::vector<uint32_t>& indices = {});
+    // indices empty = everything. basePrefix ("a/b") is removed from the front of the extracted paths.
+    Report extract(const fs::path& destination, Overwrite policy, const std::vector<uint32_t>& indices = {},
+                   const std::wstring& basePrefix = {});
+    // True for plain .7z / .zip / .tar files (not split, not wrapped, not RAR).
+    bool editable() const;
+
+    // Rewrites an editable archive: removes entries and/or adds files under `folder` ("" = root).
+    // Added files replace entries with the same name. The original is replaced only on success.
+    // No Archive object for the same file may be open while this runs (Windows cannot replace it).
+    static Report update(const fs::path& file, const std::vector<uint32_t>& remove,
+                         const std::vector<fs::path>& add, const std::wstring& folder, const Callbacks& cb);
 
 private:
     struct Impl;
@@ -106,6 +115,9 @@ bool formatFromName(const fs::path& out, CreateOptions& options);
 // Never overwrites an existing archive.
 Report createArchive(const fs::path& out, const std::vector<fs::path>& inputs,
                      const CreateOptions& options, const Callbacks& cb);
+
+// The sanitised relative path an archive entry is extracted to; nullopt if it must be refused.
+std::optional<fs::path> safeRelativePath(const std::wstring& entryPath);
 
 struct Tuning { uint32_t threads; uint64_t dictionary; };
 Tuning autoTune(Level level, uint32_t cpus, uint64_t freeMemory);

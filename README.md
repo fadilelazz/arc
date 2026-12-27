@@ -1,6 +1,6 @@
-# arc (working name): Phase 1, archive engine
+# arc (working name): Phase 2, engine and main window
 
-A C++20 engine over `7z.dll` and `libzstd`, with a command-line tool for testing it. No UI yet.
+A C++20 engine over `7z.dll` and `libzstd`, a Win32 window (`arc-gui.exe`) and a command-line tool (`arc.exe`).
 
 ## Requirements (Windows 10/11 x64)
 - Visual Studio Community 2022 or later, workload **Desktop development with C++** (includes CMake)
@@ -45,5 +45,26 @@ cd build\Release
 - Opening `.tar.gz` and similar unpacks the tar to the temp folder first, which needs disk space.
 - Paths longer than 260 characters are not fully supported yet.
 
-## Not in Phase 1
-Add/delete/rename inside an existing archive, comments, SHA-256 report, Defender scan (Phase 3).
+## Window (arc-gui.exe)
+Keep `7z.dll` next to it. Open with Ctrl+O, by dropping an archive on the window, or `arc-gui file.zip`.
+
+| Key | Action |
+|---|---|
+| Ctrl+O / Ctrl+W | Open / close archive |
+| Ctrl+F | Search (`*` and `?` work), Esc clears |
+| Enter or double-click | Open folder or view file |
+| Backspace | Up one folder |
+| Del | Delete from archive |
+| Ctrl+A | Select all |
+
+- Drop files on an open `.7z`, `.zip` or `.tar` to add them to the folder you are viewing.
+- Drag items out to Explorer to extract them. Extraction starts when you release the mouse.
+- Files opened with View are temporary copies: changes to them are not saved back into the archive.
+- Temporary copies are removed when arc closes, so let a large drag-out finish first.
+- RAR, ISO, CAB, split and `.tar.gz`-style archives are read-only.
+
+## Not yet (Phase 3)
+Add dialog (level, password, split), comments, SHA-256 report, Defender scan, rename.
+Until then, new archives made in the window use Normal level with no password; use `arc.exe` for the rest.
+Password, question and progress dialogs still use the plain light Windows style.
+The toolbar cannot yet be reached with the Tab key.

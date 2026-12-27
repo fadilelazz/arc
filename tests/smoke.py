@@ -130,6 +130,31 @@ check("delete after verified archive", rc == 0 and not copy.exists(), out)
 rc, out = arc("x", root / "del.7z", "-o", root / "del-x", "-pk")
 check("deleted data is recoverable", same(src, root / "del-x" / "data"), out)
 
+# Editing existing archives
+extra = root / "extra.txt"
+extra.write_text("added later\n" * 100)
+for label, name, make, pw2 in [("7z", "ed.7z", [], []), ("zip", "ed.zip", [], []), ("tar", "ed.tar", [], []),
+                               ("7z-aes", "ede.7z", ["--encrypt-names"], ["-pk"]), ("zip-aes", "ede.zip", [], ["-pk"])]:
+    a = root / name
+    arc("a", a, src, *make, *pw2)
+    rc, out = arc("u", a, extra, "-o", "data/sub", *pw2)
+    rc2, out2 = arc("x", a, "-o", root / ("u-" + name), *pw2)
+    got = root / ("u-" + name) / "data" / "sub" / "extra.txt"
+    check(f"edit {label}: add", rc == 0 and rc2 == 0 and got.exists() and filecmp.cmp(got, extra, False), out + out2)
+    rc, out = arc("d", a, "data/sub/extra.txt", "data/hello.txt", *pw2)
+    rc2, out2 = arc("x", a, "-o", root / ("d-" + name), *pw2)
+    base = root / ("d-" + name) / "data"
+    check(f"edit {label}: delete", rc == 0 and rc2 == 0 and not (base / "hello.txt").exists()
+          and not (base / "sub" / "extra.txt").exists() and filecmp.cmp(base / "sub" / "random.bin", src / "sub" / "random.bin", False), out + out2)
+    if pw2:
+        rc, out = arc("l", a, "-pwrong")
+        rc3, out3 = arc("u", a, extra, "-pwrong")
+        check(f"edit {label}: wrong password refused", rc3 == 2, out3)
+        if make:
+            check(f"edit {label}: names stay encrypted", rc == 2 and "random.bin" not in out, out)
+rc, out = arc("u", root / "a.tar.gz", extra)
+check("wrapped archive is not editable", rc == 2, out)
+
 # Damaged archive must fail
 bad = bytearray((root / "a.zip").read_bytes())
 bad[len(bad) // 2] ^= 0xFF

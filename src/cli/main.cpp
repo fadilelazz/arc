@@ -23,6 +23,8 @@ const char* kUsage = R"(arc - archive engine test tool
   arc a <out.7z|zip|tar|gz|xz|zst|tar.gz|tar.xz|tar.zst> <files...>
         [--level store|fastest|fast|normal|maximum|ultra]
         [--encrypt-names] [--split 100m] [--threads N] [--delete-after]
+  arc u <archive> <files...> [-o folder-inside]   add or replace
+  arc d <archive> <names...>           delete
 Common: -p (ask for password)  -pSECRET  --low-priority  --lib PATH
 )";
 
@@ -158,6 +160,22 @@ int run(const std::vector<std::wstring>& args) {
         }
         create.password = password;
         return finish(createArchive(archive, {pos.begin() + 2, pos.end()}, create, cb));
+    }
+
+    if (command == L"u") // add to / replace in an existing archive
+        return finish(Archive::update(archive, {}, {pos.begin() + 2, pos.end()}, dest, cb));
+    if (command == L"d") { // delete entries by exact name
+        std::vector<uint32_t> remove;
+        {
+            auto a = Archive::open(archive, cb);
+            for (auto& e : a->list())
+                for (size_t i = 2; i < pos.size(); ++i) {
+                    std::wstring path = fs::path(e.path).generic_wstring();
+                    if (path == pos[i] || path.rfind(pos[i] + L"/", 0) == 0) remove.push_back(e.index);
+                }
+        }
+        if (remove.empty()) throw Error(Status::Failed, "nothing matches");
+        return finish(Archive::update(archive, remove, {}, L"", cb));
     }
 
     auto a = Archive::open(archive, cb);

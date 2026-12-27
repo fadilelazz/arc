@@ -69,4 +69,18 @@ struct OutHandle {
 OutHandle createOutStream(const fs::path& base, uint64_t volumeSize, const Control* control);
 
 std::string hresultText(HRESULT hr);
+
+// ---- Rewriting an existing archive (writer.cpp) -----------------------------
+struct Rewrite {
+    IOutArchive* handler = nullptr;     // the open input handler
+    std::wstring format;                // "7z", "zip" or "tar"
+    const std::vector<Entry>* entries = nullptr;
+    std::vector<uint32_t> remove;
+    std::vector<fs::path> add;
+    std::wstring folder;
+    std::wstring password;              // empty = not encrypted
+    bool headerEncrypted = false;
+};
+// Writes the new archive to `target`; `original` is never packed into itself.
+Report rewrite(const Rewrite& job, const fs::path& original, const fs::path& target, const Callbacks& cb);
 }

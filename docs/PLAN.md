@@ -1,7 +1,7 @@
 # Plan
 
 1. **Engine + CLI** (done, see README)
-2. **Main window:** virtual list, breadcrumbs, search, dark/light, drag and drop
+2. **Main window** (done): virtual list, breadcrumbs, search, dark/light, drag and drop
 3. **Dialogs:** add, extract, password, progress, test, info, comments, in-archive edits, Defender scan
 4. **Explorer integration and installer**
 

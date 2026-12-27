@@ -3,6 +3,7 @@
 #include <zstd.h>
 #include <algorithm>
 #include <cwctype>
+#include <map>
 #include <set>
 
 namespace arc {
@@ -71,8 +72,11 @@ std::vector<Item> collect(const std::vector<fs::path>& inputs, const fs::path& o
 class UpdateCallback final : public IArchiveUpdateCallback2,
                              public ICryptoGetTextPassword2,
                              public ICompressProgressInfo,
+                             public ICryptoGetTextPassword,
                              public CMyUnknownImp {
-    Z7_COM_UNKNOWN_IMP_3(IArchiveUpdateCallback2, ICryptoGetTextPassword2, ICompressProgressInfo)
+    Z7_COM_UNKNOWN_IMP_4(IArchiveUpdateCallback2, ICryptoGetTextPassword2, ICompressProgressInfo,
+                         ICryptoGetTextPassword)
+    Z7_IFACE_COM7_IMP(ICryptoGetTextPassword)
     Z7_IFACE_COM7_IMP(IProgress)
     Z7_IFACE_COM7_IMP(IArchiveUpdateCallback)
     Z7_IFACE_COM7_IMP(IArchiveUpdateCallback2)
@@ -83,6 +87,7 @@ public:
     const Callbacks* cb = nullptr;
     std::wstring password;
     Report* report = nullptr;
+    const std::vector<uint32_t>* keep = nullptr; // entries copied from the old archive, listed first
 
 private:
     Progress progress_;
@@ -99,15 +104,17 @@ Z7_COM7F_IMF(UpdateCallback::SetRatioInfo(const UInt64* in, const UInt64* out)) 
     if (out) progress_.outBytes = *out;
     return S_OK;
 }
-Z7_COM7F_IMF(UpdateCallback::GetUpdateItemInfo(UInt32, Int32* newData, Int32* newProps, UInt32* indexInArchive)) {
-    if (newData) *newData = 1;
-    if (newProps) *newProps = 1;
-    if (indexInArchive) *indexInArchive = static_cast<UInt32>(-1);
+Z7_COM7F_IMF(UpdateCallback::GetUpdateItemInfo(UInt32 index, Int32* newData, Int32* newProps,
+                                               UInt32* indexInArchive)) {
+    const bool old = keep && index < keep->size();
+    if (newData) *newData = old ? 0 : 1;
+    if (newProps) *newProps = old ? 0 : 1;
+    if (indexInArchive) *indexInArchive = old ? (*keep)[index] : static_cast<UInt32>(-1);
     return S_OK;
 }
 Z7_COM7F_IMF(UpdateCallback::GetProperty(UInt32 index, PROPID id, PROPVARIANT* value)) {
     try {
-        const Item& it = (*items)[index];
+        const Item& it = (*items)[index - (keep ? keep->size() : 0)];
         switch (id) {
             case kpidPath: z::put(value, it.name); break;
             case kpidIsDir: z::put(value, it.isDir); break;
@@ -124,7 +131,7 @@ Z7_COM7F_IMF(UpdateCallback::GetProperty(UInt32 index, PROPID id, PROPVARIANT* v
 Z7_COM7F_IMF(UpdateCallback::GetStream(UInt32 index, ISequentialInStream** stream)) {
     *stream = nullptr;
     try {
-        const Item& it = (*items)[index];
+        const Item& it = (*items)[index - (keep ? keep->size() : 0)];
         if (it.isDir) return S_OK;
         try {
             CMyComPtr<ISequentialInStream> s = z::openInStream({it.disk}, cb->control).Interface();
@@ -145,13 +152,19 @@ Z7_COM7F_IMF(UpdateCallback::CryptoGetTextPassword2(Int32* defined, BSTR* out)) 
     return *out ? S_OK : E_OUTOFMEMORY;
 }
 
+Z7_COM7F_IMF(UpdateCallback::CryptoGetTextPassword(BSTR* out)) {
+    *out = SysAllocStringLen(password.data(), static_cast<UINT>(password.size()));
+    return *out ? S_OK : E_OUTOFMEMORY;
+}
+
 // Writes `items` with a 7z.dll handler into `target` (or target.001 ...). Returns the files made.
 std::vector<fs::path> write7z(const fs::path& target, const std::vector<Item>& items, Format format,
-                              const CreateOptions& o, const Callbacks& cb, Report& report) {
+                              const CreateOptions& o, const Callbacks& cb, Report& report,
+                              IOutArchive* existing = nullptr, const std::vector<uint32_t>* keep = nullptr) {
     const wchar_t* name = format == Format::SevenZip ? L"7z" : format == Format::Zip ? L"zip"
                           : format == Format::Tar    ? L"tar" : format == Format::GZip ? L"gzip" : L"xz";
-    CMyComPtr<IOutArchive> arch;
-    if (z::createObject(z::formatId(name), IID_IOutArchive, reinterpret_cast<void**>(&arch)) != S_OK)
+    CMyComPtr<IOutArchive> arch = existing;
+    if (!arch && z::createObject(z::formatId(name), IID_IOutArchive, reinterpret_cast<void**>(&arch)) != S_OK)
         throw Error(Status::Unsupported, "format cannot be created by this 7-Zip library");
 
     if (format != Format::Tar) {
@@ -190,8 +203,10 @@ std::vector<fs::path> write7z(const fs::path& target, const std::vector<Item>& i
     callback->cb = &cb;
     callback->password = o.password;
     callback->report = &report;
+    callback->keep = keep;
 
-    HRESULT hr = arch->UpdateItems(out.stream, static_cast<UInt32>(items.size()), ref);
+    HRESULT hr = arch->UpdateItems(out.stream,
+                                   static_cast<UInt32>(items.size() + (keep ? keep->size() : 0)), ref);
     const bool flushed = out.finish();
     std::vector<fs::path> made = out.files();
     if (hr == S_OK && flushed) return made;
@@ -379,5 +394,43 @@ Report createArchive(const fs::path& out, const std::vector<fs::path>& inputs, c
             if (i.isDir) fs::remove(i.disk, ec);
     }
     return report;
+}
+
+namespace z {
+Report rewrite(const Rewrite& job, const fs::path& original, const fs::path& target, const Callbacks& cb) {
+    auto key = [](std::wstring s) {
+        for (auto& c : s) c = c == L'\\' ? L'/' : static_cast<wchar_t>(std::towlower(c));
+        return s;
+    };
+    Report report;
+    std::vector<Item> items = collect(job.add, original, report, cb);
+    std::wstring prefix = job.folder;
+    if (!prefix.empty() && prefix.back() != L'/') prefix += L'/';
+    std::map<std::wstring, bool> added; // name -> is folder
+    for (auto& i : items) {
+        i.name = prefix + i.name;
+        added[key(i.name)] = i.isDir;
+    }
+    const std::set<uint32_t> removed(job.remove.begin(), job.remove.end());
+    std::vector<uint32_t> keep;
+    for (auto& e : *job.entries) {
+        if (removed.count(e.index)) continue;
+        auto hit = added.find(key(e.path));
+        if (hit != added.end()) {
+            if (hit->second != e.isDir)
+                throw Error(Status::Failed, "a file and a folder share the name " + utf8(fs::path(e.path)));
+            continue; // replaced by the new item
+        }
+        keep.push_back(e.index);
+    }
+
+    CreateOptions o;
+    o.format = job.format == L"7z" ? Format::SevenZip : job.format == L"zip" ? Format::Zip : Format::Tar;
+    o.password = job.password;
+    o.encryptNames = job.headerEncrypted;
+    write7z(target, items, o.format, o, cb, report, job.handler, &keep);
+    report.ok = static_cast<uint64_t>(std::count_if(items.begin(), items.end(), [](const Item& i) { return !i.isDir; }));
+    return report;
+}
 }
 }

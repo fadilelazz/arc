@@ -1,5 +1,8 @@
 cmake_minimum_required(VERSION 3.24)
-project(arc VERSION 0.1.0 LANGUAGES C CXX)
+project(arc VERSION 0.2.0 LANGUAGES C CXX)
+if(WIN32)
+  enable_language(RC)
+endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -53,6 +56,33 @@ else()
   target_sources(arccore PRIVATE "${SEVENZIP_SRC}/CPP/Common/MyWindows.cpp")
   find_package(Threads REQUIRED)
   target_link_libraries(arccore PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
+endif()
+
+# Folder model: no Win32, so it is tested everywhere.
+add_executable(model_test tests/model_test.cpp src/ui/model.cpp)
+target_link_libraries(model_test PRIVATE arccore)
+if(MINGW)
+  target_link_options(model_test PRIVATE -static)
+endif()
+
+if(WIN32)
+  add_executable(arc-gui WIN32
+    src/ui/app.cpp
+    src/ui/bars.cpp
+    src/ui/dialogs.cpp
+    src/ui/dragdrop.cpp
+    src/ui/model.cpp
+    src/ui/theme.cpp)
+  target_link_libraries(arc-gui PRIVATE arccore advapi32 comctl32 d2d1 dwmapi dwrite gdi32 ole32 oleaut32
+    shell32 shlwapi user32 uuid uxtheme)
+  target_compile_definitions(arc-gui PRIVATE _WIN32_WINNT=0x0A00 WINVER=0x0A00)
+  if(MSVC)
+    target_sources(arc-gui PRIVATE src/ui/app.manifest)
+    target_compile_options(arc-gui PRIVATE /W4 /utf-8 /permissive-)
+  else()
+    target_sources(arc-gui PRIVATE src/ui/app.rc)
+    target_link_options(arc-gui PRIVATE -municode -static)
+  endif()
 endif()
 
 if(MSVC)

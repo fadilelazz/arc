@@ -46,7 +46,7 @@ jobs:
         run: cmake --build build --config Release --parallel
 
       - name: Collect files
-        run: Copy-Item build\Release\arc.exe, README.md dist\
+        run: Copy-Item build\Release\arc.exe, build\Release\arc-gui.exe, README.md dist\
 
       # Uploaded before the tests, so a failing test still leaves you a binary to try.
       - uses: actions/upload-artifact@v4
@@ -57,3 +57,35 @@ jobs:
 
       - name: Smoke tests
         run: python tests\smoke.py dist\arc.exe dist\7z.dll
+
+      - name: List model tests
+        run: build\Release\model_test.exe
+
+      - name: GUI launch test (light and dark screenshots)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force shots, sample\Documents, sample\Pictures | Out-Null
+          Copy-Item README.md, CMakeLists.txt sample\
+          Copy-Item docs\PLAN.md sample\Documents\
+          Copy-Item src\core\*.cpp sample\Documents\
+          dist\arc.exe a shots\sample.7z sample --lib dist\7z.dll
+          if ($LASTEXITCODE -ne 0) { throw 'could not create the sample archive' }
+          foreach ($mode in 'light', 'dark') {
+            $p = Start-Process dist\arc-gui.exe -ArgumentList '--selftest', 'shots\sample.7z', "shots\$mode.bmp", $mode -PassThru
+            if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "arc-gui hung ($mode)" }
+            if ($p.ExitCode -ne 0) { throw "arc-gui self test failed ($mode): exit code $($p.ExitCode)" }
+          }
+          Add-Type -AssemblyName System.Drawing
+          Get-ChildItem shots\*.bmp | ForEach-Object {
+            $img = [System.Drawing.Image]::FromFile($_.FullName)
+            $img.Save(($_.FullName -replace '\.bmp$', '.png'), [System.Drawing.Imaging.ImageFormat]::Png)
+            $img.Dispose()
+          }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots
+          path: shots/*.png
+          if-no-files-found: ignore
