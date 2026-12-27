@@ -1,0 +1,59 @@
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-x64:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      SEVENZIP_VERSION: "26.06"
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch 7-Zip source (interface headers)
+        run: git clone --depth 1 --branch $env:SEVENZIP_VERSION https://github.com/ip7z/7zip.git third_party/7zip
+
+      - name: Fetch matching 7z.dll (official x64 release)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:SEVENZIP_VERSION
+          $msi = "$env:RUNNER_TEMP\7z.msi"
+          $out = "$env:RUNNER_TEMP\7zip-bin"
+          Invoke-WebRequest "https://github.com/ip7z/7zip/releases/download/$tag/7z$($tag.Replace('.',''))-x64.msi" -OutFile $msi
+          # Administrative install: unpacks the files without installing anything.
+          $p = Start-Process msiexec -ArgumentList '/a', "`"$msi`"", '/qn', "TARGETDIR=`"$out`"" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "msiexec failed: $($p.ExitCode)" }
+          $dll = Get-ChildItem $out -Recurse -Filter 7z.dll | Select-Object -First 1
+          if (-not $dll) { throw '7z.dll not found in the package' }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item $dll.FullName dist\
+          Get-ChildItem $out -Recurse -Filter License.txt | Select-Object -First 1 |
+            Copy-Item -Destination dist\7-Zip-License.txt
+
+      - name: Configure
+        run: cmake -S . -B build -A x64
+
+      - name: Build (Release)
+        run: cmake --build build --config Release --parallel
+
+      - name: Collect files
+        run: Copy-Item build\Release\arc.exe, README.md dist\
+
+      # Uploaded before the tests, so a failing test still leaves you a binary to try.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arc-windows-x64
+          path: dist/
+          if-no-files-found: error
+
+      - name: Smoke tests
+        run: python tests\smoke.py dist\arc.exe dist\7z.dll

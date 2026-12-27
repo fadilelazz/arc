@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""End-to-end tests of the arc CLI. Usage: python smoke.py <arc[.exe]> [path to 7z.dll / 7z.so]"""
+import filecmp, os, random, shutil, subprocess, sys, tarfile, tempfile, zipfile
+from pathlib import Path
+
+ARC = str(Path(sys.argv[1]).resolve())
+LIB = ["--lib", str(Path(sys.argv[2]).resolve())] if len(sys.argv) > 2 else []
+failures = []
+
+
+def arc(*args, stdin=""):
+    r = subprocess.run([ARC, *map(str, args), *LIB], input=stdin.encode(), capture_output=True, timeout=300)
+    return r.returncode, (r.stdout + r.stderr).decode("utf-8", "replace")
+
+
+def check(name, cond, detail=""):
+    print(("PASS " if cond else "FAIL ") + name)
+    if not cond:
+        failures.append(name)
+        print(detail[-600:])
+
+
+def same(a: Path, b: Path):
+    c = filecmp.dircmp(a, b)
+    if c.left_only or c.right_only:
+        return False
+    _, bad, err = filecmp.cmpfiles(a, b, c.common_files, shallow=False)
+    return not bad and not err and all(same(a / d, b / d) for d in c.common_dirs)
+
+
+root = Path(tempfile.mkdtemp(prefix="arctest-"))
+src = root / "data"
+(src / "sub" / "empty").mkdir(parents=True)
+(src / "hello.txt").write_text("hello archive\n" * 500)
+(src / "sub" / "random.bin").write_bytes(random.Random(1).randbytes(700_000))
+(src / "sub" / "ünïcode – ملف.txt").write_text("unicode", encoding="utf-8")
+(src / "zero.dat").write_bytes(b"")
+
+
+def roundtrip(label, archive, extra=(), pw=()):
+    rc, out = arc("a", archive, src, *extra, *pw)
+    check(f"{label}: create", rc == 0, out)
+    first = Path(str(archive) + ".001") if "--split" in extra else archive
+    rc, out = arc("t", first, *pw)
+    check(f"{label}: test", rc == 0, out)
+    dest = root / ("x-" + label)
+    rc, out = arc("x", first, "-o", dest, *pw)
+    check(f"{label}: extract matches", rc == 0 and same(src, dest / "data"), out)
+
+
+for ext in ["7z", "zip", "tar", "tar.gz", "tar.xz", "tar.zst", "tgz"]:
+    roundtrip(ext.replace(".", "-"), root / f"a.{ext}" if ext != "tgz" else root / "b.tgz")
+
+for level in ["store", "fastest", "maximum", "ultra"]:
+    roundtrip("7z-" + level, root / f"{level}.7z", ["--level", level])
+
+pw = ["-pS3cret päss"]
+roundtrip("7z-aes", root / "enc.7z", pw=pw)
+roundtrip("7z-aes-names", root / "encn.7z", ["--encrypt-names"], pw)
+roundtrip("zip-aes", root / "enc.zip", pw=["-pS3cret pass"])
+rc, out = arc("a", root / "uni.zip", src, *pw)
+check("non-ASCII ZIP password refused clearly", rc == 2 and "ASCII" in out, out)
+roundtrip("7z-split", root / "split.7z", ["--split", "100k"])
+roundtrip("7z-split-aes", root / "splite.7z", ["--split", "100k", "--encrypt-names"], pw)
+roundtrip("zip-split", root / "split.zip", ["--split", "100k"])
+check("split volume sizes", all(p.stat().st_size <= 102400 for p in root.glob("split.7z.*")))
+
+for name in ["enc.7z", "encn.7z", "enc.zip"]:
+    dest = root / ("wrong-" + name)
+    rc, out = arc("x", root / name, "-o", dest, "-pnope")
+    left = [p for p in dest.rglob("*") if p.is_file()] if dest.exists() else []
+    check(f"wrong password rejected, nothing written ({name})", rc == 2 and "wrong password" in out and not left, out)
+    rc, out = arc("x", root / name, "-o", root / ("retry-" + name), stdin="bad\n" + ("S3cret pass" if name == "enc.zip" else "S3cret päss") + "\n")
+    check(f"retry after wrong password ({name})", rc == 0, out)
+
+rc, out = arc("l", root / "encn.7z", "-pnope")
+check("encrypted names are hidden", rc == 2 and "hello.txt" not in out, out)
+
+# Plain .gz / .xz / .zst of one file
+for ext in ["gz", "xz", "zst"]:
+    out_file = root / f"hello.txt.{ext}"
+    rc, out = arc("a", out_file, src / "hello.txt")
+    rc2, out2 = arc("x", out_file, "-o", root / ("one-" + ext))
+    got = list((root / ("one-" + ext)).glob("*"))
+    check(f"single-file {ext}", rc == 0 and rc2 == 0 and len(got) == 1 and filecmp.cmp(got[0], src / "hello.txt", False), out + out2)
+
+# Hostile paths
+evil = root / "evil.zip"
+with zipfile.ZipFile(evil, "w") as z:
+    z.writestr("../escape.txt", "x")
+    z.writestr("a/../../escape2.txt", "x")
+    z.writestr("/abs/escape3.txt", "x")
+    z.writestr("con.txt", "device")
+    z.writestr("ok.txt", "fine")
+dest = root / "evil-out" / "inner"
+rc, out = arc("x", evil, "-o", dest)
+check("zip-slip blocked", not list(root.rglob("escape.txt")) and not list(root.rglob("escape2.txt"))
+      and not Path("/abs/escape3.txt").exists() and (dest / "ok.txt").exists() and (dest / "_con.txt").exists(), out)
+
+if os.name != "nt":
+    link_tar = root / "link.tar"
+    with tarfile.open(link_tar, "w") as t:
+        i = tarfile.TarInfo("lnk")
+        i.type, i.linkname = tarfile.SYMTYPE, "/etc"
+        t.addfile(i)
+        t.add(src / "hello.txt", "lnk/pwned.txt")
+    dest = root / "link-out"
+    rc, out = arc("x", link_tar, "-o", dest)
+    check("symlink entry not created", not (dest / "lnk").is_symlink() and not Path("/etc/pwned.txt").exists(), out)
+
+# Overwrite policies
+d = root / "ow"
+arc("x", root / "a.zip", "-o", d)
+(d / "data" / "hello.txt").write_text("mine")
+arc("x", root / "a.zip", "-o", d, "--overwrite", "skip")
+check("overwrite skip", (d / "data" / "hello.txt").read_text() == "mine")
+arc("x", root / "a.zip", "-o", d, "--overwrite", "rename")
+check("overwrite rename", (d / "data" / "hello (2).txt").exists() and (d / "data" / "hello.txt").read_text() == "mine")
+arc("x", root / "a.zip", "-o", d, "--overwrite", "all")
+check("overwrite all", filecmp.cmp(d / "data" / "hello.txt", src / "hello.txt", False))
+check("no temp files left", not list(root.rglob(".arc-*")) and not list(root.rglob("*.arc-*")))
+
+# Never overwrite an archive; delete-after
+rc, out = arc("a", root / "a.7z", src)
+check("existing archive not overwritten", rc == 2, out)
+copy = root / "del" / "data"
+shutil.copytree(src, copy)
+rc, out = arc("a", root / "del.7z", copy, "--delete-after", "--encrypt-names", "-pk")
+check("delete after verified archive", rc == 0 and not copy.exists(), out)
+rc, out = arc("x", root / "del.7z", "-o", root / "del-x", "-pk")
+check("deleted data is recoverable", same(src, root / "del-x" / "data"), out)
+
+# Damaged archive must fail
+bad = bytearray((root / "a.zip").read_bytes())
+bad[len(bad) // 2] ^= 0xFF
+(root / "bad.zip").write_bytes(bad)
+rc, out = arc("t", root / "bad.zip")
+check("corruption detected", rc != 0, out)
+
+shutil.rmtree(root, ignore_errors=True)
+print(f"\n{len(failures)} failure(s)")
+sys.exit(1 if failures else 0)

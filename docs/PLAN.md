@@ -1,0 +1,18 @@
+# Plan
+
+1. **Engine + CLI** (done, see README)
+2. **Main window:** virtual list, breadcrumbs, search, dark/light, drag and drop
+3. **Dialogs:** add, extract, password, progress, test, info, comments, in-archive edits, Defender scan
+4. **Explorer integration and installer**
+
+## Phase 4 requirements
+- Per-user classic context menu under `HKCU\Software\Classes` (no signing needed). Windows 11 modern menu later.
+- One ProgID per extension (`Arc.zip`, `Arc.rar`, `Arc.7z`, `Arc.tar`, `Arc.gz`, `Arc.bz2`, `Arc.xz`,
+  `Arc.zst`, `Arc.iso`, `Arc.cab`), each with its own `DefaultIcon`.
+- Multi-resolution `.ico` (16, 24, 32, 48, 64, 256 px): app logo plus a format badge.
+  Badges are dropped at 16 px if they are unreadable.
+- Register under `OpenWithProgids` and `RegisteredApplications`, so the app appears in Default apps.
+- Call `SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr)` after register and unregister.
+- **Windows limit:** an app cannot make itself the default silently. The user picks it once in
+  Settings > Apps > Default apps, and the custom icon applies to the types they picked.
+- Uninstall removes only the keys the app created.
