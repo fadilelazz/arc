@@ -1,4 +1,4 @@
-// What arc-gui does when started by the Explorer menu or the installer, without the main window.
+// What ARC.exe does when started by the Explorer menu or the installer, without the main window.
 #pragma once
 #include <string>
 #include <vector>

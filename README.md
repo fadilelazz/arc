@@ -1,16 +1,18 @@
-# arc (working name)
+# ARC
 
-A C++20 engine over `7z.dll` and `libzstd`, a Win32 window (`arc-gui.exe`), an Explorer context menu
-(`arcshell.dll`) and a command-line tool (`arc.exe`). Free, no ads, no nags.
+A C++20 engine over `7z.dll` and `libzstd`, a Win32 window (`ARC.exe`), an Explorer context menu
+(`arcshell.dll`) and a command-line tool (`arc-cli.exe`). Free, no ads, no nags.
 
 ## Install
-Run `arc-<version>-setup.exe` (from the `arc-setup` artifact of a GitHub Actions build). It installs for
-your account only, needs no administrator rights, and has options for the right-click menu and the file
-associations. The installer is not signed, so SmartScreen may warn: choose **More info > Run anyway**.
-Uninstall from Settings > Apps.
+Run `ARC-<version>-setup.exe` (from the `arc-setup` artifact of a GitHub Actions build). Choose the folder,
+tick the right-click menu and file types, and press Install. It installs for your account only, needs no
+administrator rights and **creates no shortcuts**: you use ARC by opening an archive or right-clicking.
+Settings is the button inside the window. The installer is not signed, so SmartScreen may warn: choose
+**More info > Run anyway**. Uninstall from Settings > Apps; it asks whether to keep your settings.
+Run the setup again to change the options.
 
-Without the installer, run `arc-gui.exe --register` in the folder where you keep it, and
-`arc-gui.exe --unregister` before you move or delete that folder.
+Without the installer, run `ARC.exe --register` in the folder where you keep it, and
+`ARC.exe --unregister` before you move or delete that folder.
 
 ## Requirements (Windows 10/11 x64)
 - Visual Studio Community 2022 or later, workload **Desktop development with C++** (includes CMake)
@@ -29,19 +31,19 @@ CMake downloads zstd 1.5.7 during the first configure.
 
 ## Test
 ```powershell
-py tests\smoke.py build\Release\arc.exe build\Release\7z.dll
+py tests\smoke.py build\Release\arc-cli.exe build\Release\7z.dll
 ```
 
 ## Use
 ```powershell
 cd build\Release
-.\arc a out.7z C:\data -p --encrypt-names          # AES-256, asks for the password twice
-.\arc a out.zip C:\data --split 100m --level maximum
-.\arc a out.tar.zst C:\data --threads 8 --low-priority
-.\arc l some.rar
-.\arc t some.7z
-.\arc x some.rar                                   # into .\some\
-.\arc x some.zip --here --overwrite rename
+.\arc-cli a out.7z C:\data -p --encrypt-names          # AES-256, asks for the password twice
+.\arc-cli a out.zip C:\data --split 100m --level maximum
+.\arc-cli a out.tar.zst C:\data --threads 8 --low-priority
+.\arc-cli l some.rar
+.\arc-cli t some.7z
+.\arc-cli x some.rar                                   # into .\some\
+.\arc-cli x some.zip --here --overwrite rename
 ```
 `-pSECRET` also works, but other programs can see command lines, so prefer `-p`.
 
@@ -55,8 +57,8 @@ cd build\Release
 - Opening `.tar.gz` and similar unpacks the tar to the temp folder first, which needs disk space.
 - Paths longer than 260 characters are not fully supported yet.
 
-## Window (arc-gui.exe)
-Keep `7z.dll` next to it. Open with Ctrl+O, by dropping an archive on the window, or `arc-gui file.zip`.
+## Window (ARC.exe)
+Keep `7z.dll` next to it. Open with Ctrl+O, by dropping an archive on the window, or `ARC file.zip`.
 
 | Key | Action |
 |---|---|
@@ -71,7 +73,7 @@ Keep `7z.dll` next to it. Open with Ctrl+O, by dropping an archive on the window
 - Drop files on an open `.7z`, `.zip` or `.tar` to add them to the folder you are viewing.
 - Drag items out to Explorer to extract them. Extraction starts when you release the mouse.
 - Files opened with View are temporary copies: changes to them are not saved back into the archive.
-- Temporary copies are removed when arc closes, so let a large drag-out finish first.
+- Temporary copies are removed when ARC closes, so let a large drag-out finish first.
 - RAR, ISO, CAB, split and `.tar.gz`-style archives are read-only.
 
 ## Dialogs
@@ -84,24 +86,24 @@ Keep `7z.dll` next to it. Open with Ctrl+O, by dropping an archive on the window
   opinion, not a guarantee. Encrypted archives are decrypted first, so they are scanned too.
 
 ## Explorer
-- **Right-click menu** (submenu **arc**): Compress to `<name>.7z` / `.zip`, Add to archive..., and for
+- **Right-click menu** (submenu **ARC**): Compress to `<name>.7z` / `.zip`, Add to archive..., and for
   archives Extract Here, Extract to `<name>\`, Extract files..., Test archive. Windows 11 shows it under
   **Show more options** (or Shift+right-click).
 - Compressing from the menu never overwrites: a second archive becomes `name (2).7z`.
 - **File types:** `.7z .zip .rar .tar .gz .tgz .bz2 .tbz2 .xz .txz .zst .tzst .iso .cab` (and `.001` if you
-  tick it), each with its own icon.
+  tick it). All of them show the same violet zipped-crate icon.
 - Turn either on or off in **Settings > Explorer integration**.
 - Windows does not let a program make itself the default. If a type still opens elsewhere (usual for
-  `.zip`, or if you once chose another app), pick arc in Settings > Apps > Default apps. The arc icon
+  `.zip`, or if you once chose another app), pick ARC in Settings > Apps > Default apps. The ARC icon
   appears on the types that open with arc.
 - After an update, Explorer may keep using the old menu until you sign out and in again.
 
 ## Rename
 F2 or right-click > Rename, in `.7z`, `.zip` and `.tar`. Nothing is recompressed, but the archive is
-rewritten, so a large one takes a moment. From the command line: `arc r archive.7z docs/old.txt new.txt`.
+rewritten, so a large one takes a moment. From the command line: `arc-cli r archive.7z docs/old.txt new.txt`.
 
 ## Dragging out of an encrypted archive
-arc asks for the password before the drag, then you drag again. While a drag is extracting, Windows
+ARC asks for the password before the drag, then you drag again. While a drag is extracting, Windows
 holds the mouse, so cancel with **Esc**.
 
 ## Not yet

@@ -203,7 +203,7 @@ std::optional<AddRequest> showAddDialog(HWND owner, const std::vector<fs::path>&
         fs::path first = r.out;
         if (r.options.volumeSize) first += L".001";
         std::error_code error;
-        if (fs::exists(first, error)) return fail(L"A file with this name already exists. arc never overwrites archives.");
+        if (fs::exists(first, error)) return fail(L"A file with this name already exists. ARC never overwrites archives.");
         r.options.deleteAfter = d.checked(idDelete);
         if (r.options.deleteAfter &&
             !confirm(d.window(), L"Delete the original files afterwards?",

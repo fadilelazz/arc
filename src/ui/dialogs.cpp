@@ -47,7 +47,7 @@ int choose(HWND owner, const std::wstring& title, const std::wstring& message,
     }
     const int top = kPad + titleH + (textH ? textH + 10 : 0) + 18;
 
-    Dialog d(owner, L"arc", kWidth, top + rows * 36 + 8);
+    Dialog d(owner, L"ARC", kWidth, top + rows * 36 + 8);
     d.label(title, kPad, kPad, kWidth - 2 * kPad, titleH);
     if (textH) d.label(message, kPad, kPad + titleH + 10, kWidth - 2 * kPad, textH);
     for (size_t i = 0; i < buttons.size(); ++i)

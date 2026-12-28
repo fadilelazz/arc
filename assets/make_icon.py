@@ -1,72 +1,68 @@
 #!/usr/bin/env python3
-"""Draws assets/arc.ico (needs Pillow). The .ico is committed, so builds do not need this script."""
+"""Draws assets/arc.ico (needs Pillow). The .ico is committed, so builds do not need this script.
+
+One icon for the app and every archive type: a squat violet crate, zipped shut. Violet is the
+opposite of folder yellow, the box outline differs from a portrait document, and the dark edge with
+a light rim inside it keeps it visible on both light and dark wallpapers. Small sizes are drawn
+separately on their own pixel grid, so they stay sharp.
+"""
 from pathlib import Path
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw
 
-BIG = 1024
+EDGE = (38, 12, 84, 255)
+LID = (139, 61, 255, 255)
+BODY = (109, 40, 217, 255)
+RIM = (214, 190, 255, 255)
+ZIP = (255, 214, 10, 255)
 
 
-def draw(small: bool) -> Image.Image:
-    img = Image.new("RGBA", (BIG, BIG), (0, 0, 0, 0))
-    grad = Image.new("RGBA", (BIG, BIG))
-    g = ImageDraw.Draw(grad)
-    for y in range(BIG):
-        t = y / BIG
-        g.line([(0, y), (BIG, y)], fill=(int(64 - 52 * t), int(176 - 86 * t), int(250 - 74 * t), 255))
-    mask = Image.new("L", (BIG, BIG), 0)
-    pad = 24 if small else 56
-    ImageDraw.Draw(mask).rounded_rectangle([pad, pad, BIG - pad, BIG - pad], radius=220, fill=255)
-    img.paste(grad, (0, 0), mask)
+def large() -> Image.Image:
+    img = Image.new("RGBA", (1024, 1024), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
-    white = (255, 255, 255, 255)
-    # an archive box (lid + body) closed by a zipper
-    blue = (16, 98, 184, 255)
-    d.rounded_rectangle([150, 190, 874, 390], radius=56, fill=white)
-    d.rounded_rectangle([206, 420, 818, 844], radius=56, fill=white)
-    if small:
-        d.rectangle([448, 190, 576, 690], fill=blue)
-    else:
-        for i, y in enumerate(range(206, 640, 62)):
-            x = 440 if i % 2 == 0 else 512
-            d.rounded_rectangle([x, y, x + 72, y + 46], radius=12, fill=blue)
-        d.rounded_rectangle([446, 620, 578, 770], radius=44, fill=blue)
-        d.rounded_rectangle([490, 682, 534, 738], radius=20, fill=white)
+    # lid, overhanging the body
+    d.rounded_rectangle([20, 92, 1004, 392], radius=96, fill=EDGE)
+    d.rounded_rectangle([60, 132, 964, 352], radius=60, fill=RIM)
+    d.rounded_rectangle([78, 150, 946, 352], radius=48, fill=LID)
+    # body
+    d.rounded_rectangle([72, 352, 952, 964], radius=104, fill=EDGE)
+    d.rounded_rectangle([112, 392, 912, 924], radius=68, fill=BODY)
+    # zipper: a dark track, interlocking teeth and a large pull tab
+    d.rectangle([418, 132, 606, 924], fill=EDGE)
+    for i, y in enumerate(range(150, 560, 64)):
+        x = 436 if i % 2 == 0 else 512
+        d.rounded_rectangle([x, y, x + 76, y + 52], radius=10, fill=ZIP)
+    d.rounded_rectangle([392, 548, 632, 668], radius=44, fill=EDGE)
+    d.rounded_rectangle([420, 576, 604, 640], radius=24, fill=ZIP)
+    d.rounded_rectangle([404, 632, 620, 868], radius=72, fill=EDGE)
+    d.rounded_rectangle([436, 660, 588, 836], radius=48, fill=ZIP)
+    d.rounded_rectangle([484, 724, 540, 796], radius=26, fill=EDGE)
     return img
 
 
-BADGES = {"7z": (46, 125, 50), "zip": (198, 120, 0), "rar": (123, 31, 162), "tar": (93, 64, 55),
-          "gz": (0, 121, 107), "bz2": (173, 20, 87), "xz": (69, 90, 100), "zst": (191, 54, 12),
-          "iso": (55, 71, 79), "cab": (40, 53, 147)}
-
-
-def badge(img: Image.Image, text: str, colour) -> Image.Image:
-    """A coloured label across the bottom with the format name."""
-    img = img.copy()
+def small(size: int) -> Image.Image:
+    """16 to 32 px: whole-pixel shapes, supersampled only for the corners."""
+    s = 16
+    img = Image.new("RGBA", (size * s, size * s), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
-    d.rounded_rectangle([40, 560, BIG - 40, BIG - 24], radius=110, fill=colour + (255,),
-                        outline=(255, 255, 255, 255), width=28)
-    size = 340
-    while True:
-        font = ImageFont.truetype("DejaVuSans-Bold.ttf", size)
-        if d.textlength(text, font=font) <= BIG - 180:
-            break
-        size -= 10
-    d.text((BIG / 2, (560 + BIG - 24) / 2), text, font=font, fill=(255, 255, 255, 255), anchor="mm")
-    return img
+    u = size / 16
+    px = lambda v: round(v * u)
+
+    def box(x0, y0, x1, y1, fill, r=0):
+        d.rounded_rectangle([px(x0) * s, px(y0) * s, px(x1) * s - 1, px(y1) * s - 1], radius=round(r * u * s), fill=fill)
+
+    box(0, 1, 16, 6, EDGE, 1.5)
+    box(1, 2, 15, 6, LID, 0.5)
+    box(1, 6, 15, 16, EDGE, 1.5)
+    box(2, 6, 14, 15, BODY, 0.5)
+    box(6, 2, 10, 15, EDGE)
+    for y, x in ((2, 7), (4, 8), (6, 7)):
+        box(x, y, x + 1, y + 2, ZIP)
+    box(6, 9, 10, 14, ZIP, 1)
+    box(7, 11, 9, 12, EDGE)
+    return img.resize((size, size), Image.LANCZOS)
 
 
-def save(name: str, label: str = "", colour=None) -> None:
-    sizes = [16, 24, 32, 48, 64, 256]
-    images = []
-    for s in sizes:
-        img = draw(s <= 24)
-        if label and s >= 32:  # unreadable any smaller
-            img = badge(img, label, colour)
-        images.append(img.resize((s, s), Image.LANCZOS))
-    out = Path(__file__).with_name(name)
-    images[-1].save(out, format="ICO", sizes=[(s, s) for s in sizes], append_images=images[:-1])
-
-
-save("arc.ico")
-for key, colour in BADGES.items():
-    save(f"arc-{key}.ico", key.upper(), colour)
+SIZES = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256]
+images = [small(s) if s <= 24 else large().resize((s, s), Image.LANCZOS) for s in SIZES]
+out = Path(__file__).with_name("arc.ico")
+images[-1].save(out, format="ICO", sizes=[(s, s) for s in SIZES], append_images=images[:-1])

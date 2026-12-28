@@ -1,4 +1,4 @@
-// arc-gui: the main window.
+// ARC.exe: the main window.
 #include "bars.h"
 #include "commands.h"
 #include "dialogs.h"
@@ -159,7 +159,7 @@ bool App::create(int show) {
     wc.lpszClassName = L"ArcMain";
     RegisterClassExW(&wc);
     const UINT dpi = GetDpiForSystem();
-    hwnd_ = CreateWindowExW(0, L"ArcMain", L"arc", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT,
+    hwnd_ = CreateWindowExW(0, L"ArcMain", L"ARC", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT,
                             MulDiv(980, dpi, 96), MulDiv(620, dpi, 96), nullptr, nullptr, wc.hInstance, this);
     if (!hwnd_) return false;
 
@@ -304,7 +304,7 @@ void App::updateChrome() {
         std::reverse(path.begin(), path.end());
     }
     crumbs_.set(std::move(path));
-    SetWindowTextW(hwnd_, open ? (displayName(file_.filename().wstring()) + L" - arc").c_str() : L"arc");
+    SetWindowTextW(hwnd_, open ? (displayName(file_.filename().wstring()) + L" - ARC").c_str() : L"ARC");
 }
 
 void App::updateStatus() {
@@ -1170,7 +1170,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int show) {
             if (!Canvas::init()) throw Error(Status::Failed, "Direct2D is not available");
             if (!runCommandLine(args, result)) result = 2;
         } catch (const std::exception& e) {
-            MessageBoxW(nullptr, widen(e.what()).c_str(), L"arc", MB_ICONERROR);
+            MessageBoxW(nullptr, widen(e.what()).c_str(), L"ARC", MB_ICONERROR);
         }
         Canvas::shutdown();
         OleUninitialize();
@@ -1197,7 +1197,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int show) {
             }
         }
     } catch (const std::exception& e) {
-        if (!testing) MessageBoxW(nullptr, widen(e.what()).c_str(), L"arc", MB_ICONERROR);
+        if (!testing) MessageBoxW(nullptr, widen(e.what()).c_str(), L"ARC", MB_ICONERROR);
         result = 1;
     }
     Canvas::shutdown();

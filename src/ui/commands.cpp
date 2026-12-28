@@ -49,7 +49,7 @@ struct Session {
         setThemeChoice(static_cast<ThemeChoice>((std::min)(setting(L"Theme"), DWORD{2})));
         refreshPalette();
         runner.lowPriority = setting(L"LowPriority") != 0;
-        owner = CreateWindowExW(0, L"STATIC", L"arc", WS_OVERLAPPED, 0, 0, 0, 0, nullptr, nullptr,
+        owner = CreateWindowExW(0, L"STATIC", L"ARC", WS_OVERLAPPED, 0, 0, 0, 0, nullptr, nullptr,
                                 GetModuleHandleW(nullptr), nullptr);
         runner.password = [this](HWND from, int attempt) -> std::optional<std::wstring> {
             if (attempt == 0 && password) return password;
@@ -186,10 +186,13 @@ int integration(const std::vector<std::wstring>& args) {
         else what = args[i];
     }
     try {
-        if (unregister)
-            unregisterAll();
-        else {
-            if (!what.empty() && what != L"menu" && what != L"assoc") return 2;
+        if (!what.empty() && what != L"menu" && what != L"assoc") return 2;
+        removeLegacyEntries();
+        if (unregister) {
+            if (what.empty()) unregisterAll();
+            if (what == L"menu") setContextMenu(false);
+            if (what == L"assoc") setAssociations({});
+        } else {
             if (what != L"assoc") setContextMenu(true);
             if (what != L"menu") {
                 auto types = associatedTypes(); // keep what the user added before

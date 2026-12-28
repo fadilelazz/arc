@@ -1,12 +1,2 @@
-// 1 is the application; 101+ are the file type icons used by the associations (register.cpp).
+// The application icon; also the one icon for every archive type (register.cpp).
 1 ICON "../../assets/arc.ico"
-101 ICON "../../assets/arc-7z.ico"
-102 ICON "../../assets/arc-zip.ico"
-103 ICON "../../assets/arc-rar.ico"
-104 ICON "../../assets/arc-tar.ico"
-105 ICON "../../assets/arc-gz.ico"
-106 ICON "../../assets/arc-bz2.ico"
-107 ICON "../../assets/arc-xz.ico"
-108 ICON "../../assets/arc-zst.ico"
-109 ICON "../../assets/arc-iso.ico"
-110 ICON "../../assets/arc-cab.ico"

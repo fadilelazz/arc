@@ -1,4 +1,4 @@
-// Naming rules shared by the Explorer menu (arcshell.dll) and arc-gui, so that a menu label always
+// Naming rules shared by the Explorer menu (arcshell.dll) and ARC.exe, so that a menu label always
 // matches what the command then creates. Standard library only.
 #pragma once
 #include <algorithm>
@@ -9,8 +9,10 @@
 
 namespace arc {
 
-// CLSID of the context menu handler.
-inline constexpr const wchar_t* kShellClsid = L"{8B0E5C1A-4B7E-4F43-9C58-2F6B1D0A7E21}";
+// CLSID of the context menu handler. It changed in 0.5.0 so that Explorer cannot keep using an older
+// DLL, which would start the old program name.
+inline constexpr const wchar_t* kShellClsid = L"{C4A7F2D9-61B3-4C8A-A0E5-93D2B7F41C68}";
+inline constexpr const wchar_t* kOldShellClsid = L"{8B0E5C1A-4B7E-4F43-9C58-2F6B1D0A7E21}";
 
 inline std::wstring lowerExtension(const std::filesystem::path& p) {
     std::wstring e = p.extension().wstring();

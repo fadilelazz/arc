@@ -14,19 +14,19 @@ using namespace arc;
 namespace {
 Control g_control;
 
-const char* kUsage = R"(arc - archive engine test tool
+const char* kUsage = R"(arc-cli - ARC command line
 
-  arc l <archive>                      list
-  arc t <archive> [--sha256]           test integrity, optionally listing SHA-256 per file
-  arc sum <file>                       SHA-256 of a file
-  arc x <archive> [-o DIR] [--here]    extract (default: folder named after the archive)
+  arc-cli l <archive>                      list
+  arc-cli t <archive> [--sha256]           test integrity, optionally listing SHA-256 per file
+  arc-cli sum <file>                       SHA-256 of a file
+  arc-cli x <archive> [-o DIR] [--here]    extract (default: folder named after the archive)
         [--overwrite ask|all|skip|rename]
-  arc a <out.7z|zip|tar|gz|xz|zst|tar.gz|tar.xz|tar.zst> <files...>
+  arc-cli a <out.7z|zip|tar|gz|xz|zst|tar.gz|tar.xz|tar.zst> <files...>
         [--level store|fastest|fast|normal|maximum|ultra]
         [--comment TEXT] [--encrypt-names] [--split 100m] [--threads N] [--delete-after]
-  arc u <archive> <files...> [-o folder-inside]   add or replace
-  arc d <archive> <names...>           delete
-  arc r <archive> <path> <new-name>    rename a file or folder inside
+  arc-cli u <archive> <files...> [-o folder-inside]   add or replace
+  arc-cli d <archive> <names...>           delete
+  arc-cli r <archive> <path> <new-name>    rename a file or folder inside
 Common: -p (ask for password)  -pSECRET  --low-priority  --lib PATH
 )";
 

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(arc VERSION 0.4.0 LANGUAGES C CXX)
+project(arc VERSION 0.5.0 LANGUAGES C CXX)
 if(WIN32)
   enable_language(RC)
 endif()
@@ -46,10 +46,21 @@ target_link_libraries(arccore PRIVATE libzstd_static)
 
 add_executable(arc src/cli/main.cpp)
 target_link_libraries(arc PRIVATE arccore)
+set_target_properties(arc PROPERTIES OUTPUT_NAME arc-cli)
+
+# Gives a Windows binary its VERSIONINFO resource.
+function(arc_version target filename description filetype)
+  set(ARC_FILENAME "${filename}")
+  set(ARC_DESCRIPTION "${description}")
+  set(ARC_FILETYPE "${filetype}")
+  configure_file(src/common/version.rc.in "${CMAKE_BINARY_DIR}/version/${target}.rc" @ONLY)
+  target_sources(${target} PRIVATE "${CMAKE_BINARY_DIR}/version/${target}.rc")
+endfunction()
 
 if(WIN32)
   target_compile_definitions(arccore PUBLIC UNICODE _UNICODE NOMINMAX)
   target_link_libraries(arccore PUBLIC ole32 oleaut32 uuid)
+  arc_version(arc arc-cli.exe "ARC command line" VFT_APP)
   if(MINGW)
     target_link_options(arc PRIVATE -municode -static)
   endif()
@@ -83,6 +94,8 @@ if(WIN32)
     src/ui/dragdrop.cpp
     src/ui/model.cpp
     src/ui/theme.cpp)
+  set_target_properties(arc-gui PROPERTIES OUTPUT_NAME ARC)
+  arc_version(arc-gui ARC.exe "ARC" VFT_APP)
   target_link_libraries(arc-gui PRIVATE arccore advapi32 comctl32 d2d1 dwmapi dwrite gdi32 ole32 oleaut32
     shell32 shlwapi user32 uuid uxtheme)
   target_compile_definitions(arc-gui PRIVATE _WIN32_WINNT=0x0A00 WINVER=0x0A00
@@ -101,6 +114,7 @@ if(WIN32)
   add_library(arcshell SHARED src/shell/arcshell.cpp src/shell/arcshell.def src/shell/icon.rc)
   target_compile_definitions(arcshell PRIVATE UNICODE _UNICODE NOMINMAX _WIN32_WINNT=0x0A00)
   target_link_libraries(arcshell PRIVATE gdi32 ole32 shell32 user32 uuid)
+  arc_version(arcshell arcshell.dll "ARC" VFT_DLL)
   add_executable(shell_test tests/shell_test.cpp)
   target_compile_definitions(shell_test PRIVATE UNICODE _UNICODE NOMINMAX _WIN32_WINNT=0x0A00)
   target_link_libraries(shell_test PRIVATE ole32 shell32 user32 uuid)

@@ -46,7 +46,7 @@ jobs:
         run: cmake --build build --config Release --parallel
 
       - name: Collect files
-        run: Copy-Item build\Release\arc.exe, build\Release\arc-gui.exe, build\Release\arcshell.dll, README.md dist\
+        run: Copy-Item build\Release\arc-cli.exe, build\Release\ARC.exe, build\Release\arcshell.dll, README.md dist\
 
       # Uploaded before the tests, so a failing test still leaves you a binary to try.
       - uses: actions/upload-artifact@v4
@@ -72,7 +72,7 @@ jobs:
           if-no-files-found: error
 
       - name: Smoke tests
-        run: python tests\smoke.py dist\arc.exe dist\7z.dll
+        run: python tests\smoke.py dist\arc-cli.exe dist\7z.dll
 
       - name: List model tests
         run: build\Release\model_test.exe
@@ -85,12 +85,12 @@ jobs:
           Copy-Item README.md, CMakeLists.txt sample\
           Copy-Item docs\PLAN.md sample\Documents\
           Copy-Item src\core\*.cpp sample\Documents\
-          dist\arc.exe a shots\sample.7z sample --lib dist\7z.dll
+          dist\arc-cli.exe a shots\sample.7z sample --lib dist\7z.dll
           if ($LASTEXITCODE -ne 0) { throw 'could not create the sample archive' }
           foreach ($mode in 'light', 'dark') {
-            $p = Start-Process dist\arc-gui.exe -ArgumentList '--selftest', 'shots\sample.7z', "shots\$mode.bmp", $mode -PassThru
-            if (-not $p.WaitForExit(90000)) { $p.Kill(); throw "arc-gui hung ($mode)" }
-            if ($p.ExitCode -ne 0) { throw "arc-gui self test failed ($mode): exit code $($p.ExitCode)" }
+            $p = Start-Process dist\ARC.exe -ArgumentList '--selftest', 'shots\sample.7z', "shots\$mode.bmp", $mode -PassThru
+            if (-not $p.WaitForExit(90000)) { $p.Kill(); throw "ARC.exe hung ($mode)" }
+            if ($p.ExitCode -ne 0) { throw "ARC.exe self test failed ($mode): exit code $($p.ExitCode)" }
           }
           Add-Type -AssemblyName System.Drawing
           Get-ChildItem shots\*.bmp | ForEach-Object {
@@ -105,7 +105,7 @@ jobs:
         run: |
           $p = Start-Process build\Release\shell_test.exe -ArgumentList 'dist\arcshell.dll', "$env:RUNNER_TEMP\menu" -NoNewWindow -PassThru
           $done = $p.WaitForExit(120000)
-          Get-Process arc-gui -ErrorAction SilentlyContinue | Stop-Process -Force
+          Get-Process ARC -ErrorAction SilentlyContinue | Stop-Process -Force
           if (-not $done) { $p.Kill(); throw 'shell_test hung' }
           if ($p.ExitCode -ne 0) { throw "shell_test failed: $($p.ExitCode)" }
 
@@ -115,9 +115,9 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           function Gui([string[]]$a) {
-            $p = Start-Process dist\arc-gui.exe -ArgumentList $a -PassThru
-            if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "arc-gui hung: $a" }
-            if ($p.ExitCode -ne 0) { throw "arc-gui $a : exit code $($p.ExitCode)" }
+            $p = Start-Process dist\ARC.exe -ArgumentList $a -PassThru
+            if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "ARC.exe hung: $a" }
+            if ($p.ExitCode -ne 0) { throw "ARC.exe $a : exit code $($p.ExitCode)" }
           }
           $w = "$env:RUNNER_TEMP\modes"
           New-Item -ItemType Directory -Force $w | Out-Null
@@ -132,33 +132,67 @@ jobs:
           Gui '--extract-named', '--quiet', "$w\note.7z"
           if (-not (Test-Path "$w\note\note.txt")) { throw 'extract to folder failed' }
 
-      - name: Installer, registry and uninstaller
+      - name: Installer (upgrade clean-up, names, no shortcuts, options, uninstall)
         shell: pwsh
         timeout-minutes: 5
         run: |
           $ErrorActionPreference = 'Stop'
           $classes = 'HKCU:\Software\Classes'
-          $clsid = "$classes\CLSID\{8B0E5C1A-4B7E-4F43-9C58-2F6B1D0A7E21}"
+          $clsid = "$classes\CLSID\{C4A7F2D9-61B3-4C8A-A0E5-93D2B7F41C68}"
+          $oldApp = "$classes\Applications\arc-gui.exe"
           $dir = "$env:RUNNER_TEMP\arc-installed"
           $setup = (Get-ChildItem installer-out\*.exe)[0].FullName
-          $p = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$dir`"", '/TASKS="menu,assoc"' -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw "setup failed: $($p.ExitCode)" }
+          function Setup([string]$tasks) {
+            $p = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$dir`"", $tasks -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw "setup failed: $($p.ExitCode)" }
+          }
+          function Shortcuts {
+            $roots = [Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('CommonPrograms'),
+                     [Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('CommonDesktopDirectory')
+            $roots = $roots | Where-Object { $_ -and (Test-Path $_) }
+            @(Get-ChildItem $roots -Recurse -Filter '*.lnk' -ErrorAction SilentlyContinue | Where-Object BaseName -eq 'arc')
+          }
+
+          # What a 0.4.0 installation left behind.
+          New-Item -Force "$oldApp\shell\open\command" | Out-Null
+          New-Item -ItemType Directory -Force "$([Environment]::GetFolderPath('Programs'))\arc", $dir | Out-Null
+          Set-Content "$([Environment]::GetFolderPath('Programs'))\arc\arc.lnk" 'old'
+          Set-Content "$dir\arc-gui.exe" 'old'
+
+          Setup '/TASKS="menu,assoc"'
+          if (Test-Path $oldApp) { throw 'old Open with entry left behind' }
+          if (Test-Path "$dir\arc-gui.exe") { throw 'old program left behind' }
+          if (Shortcuts) { throw "shortcuts exist: $(Shortcuts)" }
+          foreach ($exe in 'ARC.exe', 'arc-cli.exe') {
+            if (-not (Test-Path "$dir\$exe")) { throw "$exe not installed" }
+          }
+          $info = (Get-Item "$dir\ARC.exe").VersionInfo
+          if ($info.ProductName -cne 'ARC' -or $info.FileDescription -cne 'ARC') { throw "version info: $($info.ProductName) / $($info.FileDescription)" }
+          $name = (Get-ItemProperty "$classes\Applications\ARC.exe").FriendlyAppName
+          if ($name -cne 'ARC') { throw "FriendlyAppName is '$name'" }
           if (-not (Test-Path -LiteralPath "$clsid\InprocServer32")) { throw 'context menu not registered' }
-          if (-not (Test-Path -LiteralPath "$classes\*\shellex\ContextMenuHandlers\arc")) { throw 'file handler missing' }
+          if (-not (Test-Path -LiteralPath "$classes\*\shellex\ContextMenuHandlers\ARC")) { throw 'file handler missing' }
           foreach ($ext in '7z','zip','rar','tar','gz','bz2','xz','zst','iso','cab') {
             $icon = (Get-ItemProperty "$classes\Arc.$ext\DefaultIcon").'(default)'
-            if ($icon -notlike "*arc-gui.exe*,-1??") { throw "bad icon for $ext : $icon" }
+            if ($icon -notlike '*\ARC.exe",0') { throw "bad icon for $ext : $icon" }
             if ((Get-ItemProperty "$classes\.$ext").'(default)' -ne "Arc.$ext") { throw ".$ext not associated" }
           }
+
+          # Updating with both options unticked switches both off.
+          Setup '/MERGETASKS="!menu,!assoc"'
+          if (Test-Path -LiteralPath $clsid) { throw 'menu still registered' }
+          if (Test-Path "$classes\Arc.zip") { throw 'file types still registered' }
+          Setup '/MERGETASKS="menu,assoc"'
+
           $u = Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
           if ($u.ExitCode -ne 0) { throw "uninstall failed: $($u.ExitCode)" }
           Start-Sleep 5   # the uninstaller finishes from a temporary copy
-          foreach ($key in $clsid, "$classes\Arc.7z", "$classes\Arc.zip", 'HKCU:\Software\arc') {
+          foreach ($key in $clsid, "$classes\Arc.7z", "$classes\Arc.zip", "$classes\Applications\ARC.exe", 'HKCU:\Software\arc') {
             if (Test-Path -LiteralPath $key) { throw "left behind: $key" }
           }
-          $left = (Get-ItemProperty 'HKCU:\Software\RegisteredApplications' -ErrorAction SilentlyContinue).arc
+          $left = (Get-ItemProperty 'HKCU:\Software\RegisteredApplications' -ErrorAction SilentlyContinue).ARC
           if ($left) { throw 'RegisteredApplications entry left behind' }
-          Write-Host 'install, register and uninstall verified'
+          Write-Host 'upgrade clean-up, install, options and uninstall verified'
 
       - uses: actions/upload-artifact@v4
         if: always()

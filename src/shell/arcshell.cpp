@@ -1,4 +1,4 @@
-// arcshell.dll: the classic Explorer context menu. It only builds menu items and starts arc-gui.exe
+// arcshell.dll: the classic Explorer context menu. It only builds menu items and starts ARC.exe
 // (found next to this DLL). No archive code runs inside Explorer.
 #include "../common/shellnames.h"
 
@@ -152,7 +152,7 @@ public:
             MENUITEMINFOW item{sizeof item};
             item.fMask = MIIM_SUBMENU | MIIM_STRING;
             item.hSubMenu = sub;
-            item.dwTypeData = const_cast<wchar_t*>(L"arc");
+            item.dwTypeData = const_cast<wchar_t*>(L"ARC");
             if (!bitmap_) bitmap_ = menuIcon();
             if (bitmap_) {
                 item.fMask |= MIIM_BITMAP;
@@ -171,7 +171,7 @@ public:
             if (!info || HIWORD(info->lpVerb)) return E_FAIL; // named verbs are not offered
             const size_t i = LOWORD(info->lpVerb);
             if (i >= commands_.size()) return E_FAIL;
-            const fs::path app = modulePath().parent_path() / L"arc-gui.exe";
+            const fs::path app = modulePath().parent_path() / L"ARC.exe";
             const fs::path list = writeList(files_);
             if (list.empty()) return E_FAIL;
             std::wstring line = L"\"" + app.wstring() + L"\" " + commands_[i].arguments + L" --list \"" +
@@ -180,7 +180,7 @@ public:
             PROCESS_INFORMATION pi{};
             if (!CreateProcessW(app.c_str(), line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
                 DeleteFileW(list.c_str());
-                MessageBoxW(info->hwnd, L"arc-gui.exe could not be started. Reinstall arc.", L"arc", MB_ICONERROR);
+                MessageBoxW(info->hwnd, L"ARC.exe could not be started. Reinstall ARC.", L"ARC", MB_ICONERROR);
                 return E_FAIL;
             }
             AllowSetForegroundWindow(pi.dwProcessId);

@@ -1,5 +1,5 @@
 // Loads arcshell.dll the way Explorer does, checks the menu it builds and runs two of its commands
-// end to end. The DLL must sit next to arc-gui.exe and 7z.dll.
+// end to end. The DLL must sit next to ARC.exe and 7z.dll.
 //   shell_test <arcshell.dll> <empty work folder>
 #include "../src/common/shellnames.h"
 
