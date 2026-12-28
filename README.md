@@ -1,6 +1,16 @@
-# arc (working name): Phase 3, engine, window and dialogs
+# arc (working name)
 
-A C++20 engine over `7z.dll` and `libzstd`, a Win32 window (`arc-gui.exe`) and a command-line tool (`arc.exe`).
+A C++20 engine over `7z.dll` and `libzstd`, a Win32 window (`arc-gui.exe`), an Explorer context menu
+(`arcshell.dll`) and a command-line tool (`arc.exe`). Free, no ads, no nags.
+
+## Install
+Run `arc-<version>-setup.exe` (from the `arc-setup` artifact of a GitHub Actions build). It installs for
+your account only, needs no administrator rights, and has options for the right-click menu and the file
+associations. The installer is not signed, so SmartScreen may warn: choose **More info > Run anyway**.
+Uninstall from Settings > Apps.
+
+Without the installer, run `arc-gui.exe --register` in the folder where you keep it, and
+`arc-gui.exe --unregister` before you move or delete that folder.
 
 ## Requirements (Windows 10/11 x64)
 - Visual Studio Community 2022 or later, workload **Desktop development with C++** (includes CMake)
@@ -54,6 +64,7 @@ Keep `7z.dll` next to it. Open with Ctrl+O, by dropping an archive on the window
 | Ctrl+F | Search (`*` and `?` work), Esc clears |
 | Enter or double-click | Open folder or view file |
 | Backspace | Up one folder |
+| F2 | Rename in archive |
 | Del | Delete from archive |
 | Ctrl+A | Select all |
 
@@ -72,7 +83,28 @@ Keep `7z.dll` next to it. Open with Ctrl+O, by dropping an archive on the window
 - **Scan:** extracts to a temporary folder and runs Microsoft Defender on it. A clean result is Defender's
   opinion, not a guarantee. Encrypted archives are decrypted first, so they are scanned too.
 
+## Explorer
+- **Right-click menu** (submenu **arc**): Compress to `<name>.7z` / `.zip`, Add to archive..., and for
+  archives Extract Here, Extract to `<name>\`, Extract files..., Test archive. Windows 11 shows it under
+  **Show more options** (or Shift+right-click).
+- Compressing from the menu never overwrites: a second archive becomes `name (2).7z`.
+- **File types:** `.7z .zip .rar .tar .gz .tgz .bz2 .tbz2 .xz .txz .zst .tzst .iso .cab` (and `.001` if you
+  tick it), each with its own icon.
+- Turn either on or off in **Settings > Explorer integration**.
+- Windows does not let a program make itself the default. If a type still opens elsewhere (usual for
+  `.zip`, or if you once chose another app), pick arc in Settings > Apps > Default apps. The arc icon
+  appears on the types that open with arc.
+- After an update, Explorer may keep using the old menu until you sign out and in again.
+
+## Rename
+F2 or right-click > Rename, in `.7z`, `.zip` and `.tar`. Nothing is recompressed, but the archive is
+rewritten, so a large one takes a moment. From the command line: `arc r archive.7z docs/old.txt new.txt`.
+
+## Dragging out of an encrypted archive
+arc asks for the password before the drag, then you drag again. While a drag is extracting, Windows
+holds the mouse, so cancel with **Esc**.
+
 ## Not yet
-Renaming inside archives, SFX builder, Explorer integration (Phase 4).
+SFX builder, Windows 11's top-level menu (needs a signed package).
 The toolbar cannot be reached with the Tab key.
 The Windows file and folder pickers are drawn by Windows.

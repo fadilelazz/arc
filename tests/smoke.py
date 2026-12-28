@@ -155,6 +155,33 @@ for label, name, make, pw2 in [("7z", "ed.7z", [], []), ("zip", "ed.zip", [], []
 rc, out = arc("u", root / "a.tar.gz", extra)
 check("wrapped archive is not editable", rc == 2, out)
 
+# Rename inside an archive: nothing is recompressed, content stays identical
+big = src / "sub" / "random.bin"
+for label, ext, make_pw, pw2 in [("7z", "7z", [], []), ("zip", "zip", [], []), ("tar", "tar", [], []),
+                                 ("7z encrypted", "7z", ["-ps3cret", "--encrypt-names"], ["-ps3cret"]),
+                                 ("zip encrypted", "zip", ["-ps3cret"], ["-ps3cret"])]:
+    a = root / f"ren-{label.replace(' ', '-')}.{ext}"
+    arc("a", a, src, *make_pw)
+    rc, out = arc("r", a, "data/hello.txt", "hallo wörld.txt", *pw2)
+    rc2, out2 = arc("r", a, "data/sub", "moved", *pw2)
+    d = root / f"ren-x-{a.stem}"
+    rc3, out3 = arc("x", a, "-o", d, *pw2)
+    check(f"rename ({label})", rc == 0 and rc2 == 0 and rc3 == 0
+          and filecmp.cmp(d / "data" / "hallo wörld.txt", src / "hello.txt", False)
+          and filecmp.cmp(d / "data" / "moved" / "random.bin", big, False)
+          and not (d / "data" / "hello.txt").exists() and not (d / "data" / "sub").exists(), out + out2 + out3)
+    rc4, out4 = arc("t", a, *pw2)
+    check(f"renamed archive tests clean ({label})", rc4 == 0, out4)
+    before = a.read_bytes()
+    bad = [arc("r", a, "data/moved", name, *pw2)[0] for name in ("a/b", "..", "con", "x.", "HALLO WÖRLD.TXT")]
+    check(f"bad or taken names refused ({label})", bad == [2] * 5 and a.read_bytes() == before, str(bad))
+    if pw2:
+        rc5, out5 = arc("r", a, "data/moved", "other", "-pwrong")
+        check(f"rename with wrong password refused ({label})", rc5 == 2 and a.read_bytes() == before, out5)
+        if "--encrypt-names" in make_pw:
+            rc6, out6 = arc("l", a, "-pwrong")
+            check(f"names stay encrypted after rename ({label})", rc6 == 2 and "random.bin" not in out6, out6)
+
 # SHA-256 and comments
 rc, out = arc("sum", src / "sub" / "random.bin")
 check("sha256 of a file", hashlib.sha256((src / "sub" / "random.bin").read_bytes()).hexdigest() in out, out)

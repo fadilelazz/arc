@@ -80,6 +80,33 @@ std::optional<std::wstring> askPassword(HWND owner, bool wrong) {
     return result;
 }
 
+std::optional<std::wstring> askName(HWND owner, const std::wstring& current, bool isFolder) {
+    Dialog d(owner, L"Rename", 420, 126);
+    d.label(isFolder ? L"New folder name:" : L"New file name:", 20, 16, 380);
+    HWND edit = d.edit(11, current, 20, 40, 380);
+    // Preselect the name without its extension, as Explorer does.
+    const size_t dot = current.rfind(L'.');
+    SendMessageW(edit, EM_SETSEL, 0, isFolder || dot == std::wstring::npos || !dot ? -1 : static_cast<LPARAM>(dot));
+    d.button(IDOK, L"Rename", 216, 84, 88, true);
+    d.button(IDCANCEL, L"Cancel", 312, 84, 88);
+    std::optional<std::wstring> result;
+    d.onCommand = [&](int id, int) {
+        if (id == IDOK) {
+            const std::wstring name = d.text(11);
+            if (!validEntryName(name)) {
+                showError(d.window(), L"A name cannot be empty, end in a dot or space, be a Windows device name, "
+                                      L"or contain  < > : \" / \\ | ? *");
+                return;
+            }
+            result = name;
+            d.close(IDOK);
+        }
+        if (id == IDCANCEL) d.close(IDCANCEL);
+    };
+    d.run();
+    return result;
+}
+
 Answer askOverwrite(HWND owner, const fs::path& file) {
     std::wstring detail = file.wstring();
     std::error_code ec;

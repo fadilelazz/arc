@@ -12,6 +12,7 @@
 #include <vector>
 
 namespace arc {
+namespace z { struct Rewrite; }
 
 enum class Status { Failed, Cancelled, PasswordRequired, WrongPassword, Unsupported };
 
@@ -84,6 +85,10 @@ public:
     std::vector<Entry> list() const;
     Report test(bool withSha256 = false);
     std::wstring comment() const; // archive comment, if the format has one
+    // True if extracting these items (empty = all) would first need a password that is not yet checked.
+    bool needsPassword(const std::vector<uint32_t>& indices) const;
+    // Asks for the password and checks it without writing anything.
+    void unlock(const std::vector<uint32_t>& indices);
     // indices empty = everything. basePrefix ("a/b") is removed from the front of the extracted paths.
     Report extract(const fs::path& destination, Overwrite policy, const std::vector<uint32_t>& indices = {},
                    const std::wstring& basePrefix = {});
@@ -96,8 +101,16 @@ public:
     static Report update(const fs::path& file, const std::vector<uint32_t>& remove,
                          const std::vector<fs::path>& add, const std::wstring& folder, const Callbacks& cb);
 
+    // Renames one file or folder of an editable archive. `from` is its path inside the archive (a folder
+    // may exist only as the prefix of other entries); `newName` is the new last component.
+    // Nothing is recompressed. Refuses names that are invalid on Windows or already taken.
+    static void rename(const fs::path& file, const std::wstring& from, const std::wstring& newName,
+                       const Callbacks& cb);
+
 private:
     struct Impl;
+    static Report rewriteFile(const fs::path& file, const std::function<void(Impl&, z::Rewrite&)>& plan,
+                              const Callbacks& cb);
     explicit Archive(std::unique_ptr<Impl>);
     std::unique_ptr<Impl> p_;
 };
@@ -127,6 +140,9 @@ Report createArchive(const fs::path& out, const std::vector<fs::path>& inputs,
 
 // The sanitised relative path an archive entry is extracted to; nullopt if it must be refused.
 std::optional<fs::path> safeRelativePath(const std::wstring& entryPath);
+
+// True if `name` can be a single file or folder name on Windows.
+bool validEntryName(const std::wstring& name);
 
 std::string sha256File(const fs::path& file, const Callbacks& cb);
 std::wstring readZipComment(const fs::path& zip);

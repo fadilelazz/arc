@@ -26,6 +26,7 @@ const char* kUsage = R"(arc - archive engine test tool
         [--comment TEXT] [--encrypt-names] [--split 100m] [--threads N] [--delete-after]
   arc u <archive> <files...> [-o folder-inside]   add or replace
   arc d <archive> <names...>           delete
+  arc r <archive> <path> <new-name>    rename a file or folder inside
 Common: -p (ask for password)  -pSECRET  --low-priority  --lib PATH
 )";
 
@@ -171,6 +172,11 @@ int run(const std::vector<std::wstring>& args) {
 
     if (command == L"u") // add to / replace in an existing archive
         return finish(Archive::update(archive, {}, {pos.begin() + 2, pos.end()}, dest, cb));
+    if (command == L"r") { // rename one file or folder
+        if (pos.size() != 4) throw Error(Status::Failed, "usage: arc r <archive> <path> <new-name>");
+        Archive::rename(archive, pos[2], pos[3], cb);
+        return 0;
+    }
     if (command == L"d") { // delete entries by exact name
         std::vector<uint32_t> remove;
         {

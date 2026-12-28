@@ -539,6 +539,25 @@ std::unique_ptr<Archive> Archive::open(const fs::path& file, const Callbacks& cb
 
 std::wstring Archive::format() const { return p_->format; }
 std::vector<Entry> Archive::list() const { return p_->entries; }
+bool Archive::needsPassword(const std::vector<uint32_t>& indices) const {
+    // An archive with encrypted names was already opened with the right password.
+    if (p_->verified || (p_->headerEncrypted && p_->secret.value)) return false;
+    // The same items verifyPassword() is able to test.
+    auto testable = [](const Entry& e) { return e.encrypted && !e.isDir && e.size > 0; };
+    if (indices.empty()) return std::any_of(p_->entries.begin(), p_->entries.end(), testable);
+    return std::any_of(indices.begin(), indices.end(),
+                       [&](uint32_t i) { return i < p_->entries.size() && testable(p_->entries[i]); });
+}
+
+void Archive::unlock(const std::vector<uint32_t>& indices) {
+    std::vector<uint32_t> list = indices;
+    if (list.empty())
+        for (auto& e : p_->entries) list.push_back(e.index);
+    for (uint32_t i : list)
+        if (i >= p_->entries.size()) throw Error(Status::Failed, "bad item index");
+    p_->verifyPassword(list);
+}
+
 Report Archive::test(bool withSha256) { return p_->process({}, Overwrite::Skip, {}, true, {}, withSha256); }
 
 std::wstring Archive::comment() const {
@@ -560,8 +579,8 @@ bool Archive::editable() const {
                                    (p_->format == L"tar" && ext == L".tar"));
 }
 
-Report Archive::update(const fs::path& file, const std::vector<uint32_t>& remove, const std::vector<fs::path>& add,
-                       const std::wstring& folder, const Callbacks& cb) {
+Report Archive::rewriteFile(const fs::path& file, const std::function<void(Impl&, z::Rewrite&)>& plan,
+                            const Callbacks& cb) {
     const fs::path original = fs::absolute(file);
     fs::path partial = original;
     partial += ".arc-part";
@@ -590,10 +609,9 @@ Report Archive::update(const fs::path& file, const std::vector<uint32_t>& remove
         job.handler = out;
         job.format = p.format;
         job.entries = &p.entries;
-        job.remove = remove;
-        job.add = add;
-        job.folder = folder;
         job.headerEncrypted = p.headerEncrypted;
+        job.source = p.handler;
+        plan(p, job);
         report = z::rewrite(job, original, partial, cb);
         out.Release();
         archive.reset(); // closes the original so it can be replaced
@@ -607,5 +625,47 @@ Report Archive::update(const fs::path& file, const std::vector<uint32_t>& remove
         throw;
     }
     return report;
+}
+
+Report Archive::update(const fs::path& file, const std::vector<uint32_t>& remove, const std::vector<fs::path>& add,
+                       const std::wstring& folder, const Callbacks& cb) {
+    return rewriteFile(file, [&](Impl&, z::Rewrite& job) {
+        job.remove = remove;
+        job.add = add;
+        job.folder = folder;
+    }, cb);
+}
+
+void Archive::rename(const fs::path& file, const std::wstring& from, const std::wstring& newName,
+                     const Callbacks& cb) {
+    if (!validEntryName(newName)) throw Error(Status::Failed, "that is not a valid file name");
+    // Archives may use either separator, a leading "./" or a trailing slash.
+    auto clean = [](const std::wstring& path) {
+        std::wstring out, part;
+        for (wchar_t c : path + L"/") {
+            if (c != L'/' && c != L'\\') { part += c; continue; }
+            if (!part.empty() && part != L".") out += (out.empty() ? L"" : L"/") + part;
+            part.clear();
+        }
+        return out;
+    };
+    const std::wstring old = clean(from);
+    if (old.empty()) throw Error(Status::Failed, "nothing to rename");
+    const size_t cut = old.rfind(L'/');
+    const std::wstring target = (cut == std::wstring::npos ? L"" : old.substr(0, cut + 1)) + newName;
+    if (target == old) return;
+    rewriteFile(file, [&](Impl& p, z::Rewrite& job) {
+        const std::wstring newKey = lower(target);
+        for (auto& e : p.entries) {
+            const std::wstring path = clean(e.path), key = lower(path);
+            if (path == old || path.rfind(old + L"/", 0) == 0) {
+                job.renames[e.index] = target + path.substr(old.size());
+            } else if (key == newKey || key.rfind(newKey + L"/", 0) == 0) {
+                // Also catches changing only the case onto a second, differently cased entry.
+                throw Error(Status::Failed, "that name is already used in this folder");
+            }
+        }
+        if (job.renames.empty()) throw Error(Status::Failed, "that item is no longer in the archive");
+    }, cb);
 }
 }

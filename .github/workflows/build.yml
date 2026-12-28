@@ -46,13 +46,29 @@ jobs:
         run: cmake --build build --config Release --parallel
 
       - name: Collect files
-        run: Copy-Item build\Release\arc.exe, build\Release\arc-gui.exe, README.md dist\
+        run: Copy-Item build\Release\arc.exe, build\Release\arc-gui.exe, build\Release\arcshell.dll, README.md dist\
 
       # Uploaded before the tests, so a failing test still leaves you a binary to try.
       - uses: actions/upload-artifact@v4
         with:
           name: arc-windows-x64
           path: dist/
+          if-no-files-found: error
+
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup --no-progress -y }
+          $version = (Select-String -Path CMakeLists.txt -Pattern '^project\(arc VERSION ([0-9.]+)').Matches[0].Groups[1].Value
+          & $iscc /Qp "/DVersion=$version" "/DSource=$PWD\dist" installer\arc.iss
+          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup failed' }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arc-setup
+          path: installer-out/*.exe
           if-no-files-found: error
 
       - name: Smoke tests
@@ -82,6 +98,67 @@ jobs:
             $img.Save(($_.FullName -replace '\.bmp$', '.png'), [System.Drawing.Imaging.ImageFormat]::Png)
             $img.Dispose()
           }
+
+      - name: Explorer menu test (loads arcshell.dll and runs its commands)
+        shell: pwsh
+        timeout-minutes: 3
+        run: |
+          $p = Start-Process build\Release\shell_test.exe -ArgumentList 'dist\arcshell.dll', "$env:RUNNER_TEMP\menu" -NoNewWindow -PassThru
+          $done = $p.WaitForExit(120000)
+          Get-Process arc-gui -ErrorAction SilentlyContinue | Stop-Process -Force
+          if (-not $done) { $p.Kill(); throw 'shell_test hung' }
+          if ($p.ExitCode -ne 0) { throw "shell_test failed: $($p.ExitCode)" }
+
+      - name: Command line modes
+        shell: pwsh
+        timeout-minutes: 3
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Gui([string[]]$a) {
+            $p = Start-Process dist\arc-gui.exe -ArgumentList $a -PassThru
+            if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "arc-gui hung: $a" }
+            if ($p.ExitCode -ne 0) { throw "arc-gui $a : exit code $($p.ExitCode)" }
+          }
+          $w = "$env:RUNNER_TEMP\modes"
+          New-Item -ItemType Directory -Force $w | Out-Null
+          Set-Content "$w\note.txt" 'hello'
+          Gui '--compress', '7z', '--quiet', "$w\note.txt"
+          Gui '--compress', '7z', '--quiet', "$w\note.txt"
+          if (-not (Test-Path "$w\note (2).7z")) { throw 'an existing archive must not be overwritten' }
+          Gui '--test', '--quiet', "$w\note.7z"
+          Remove-Item "$w\note.txt"
+          Gui '--extract-here', '--quiet', "$w\note.7z"
+          if (-not (Test-Path "$w\note.txt")) { throw 'extract here failed' }
+          Gui '--extract-named', '--quiet', "$w\note.7z"
+          if (-not (Test-Path "$w\note\note.txt")) { throw 'extract to folder failed' }
+
+      - name: Installer, registry and uninstaller
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $classes = 'HKCU:\Software\Classes'
+          $clsid = "$classes\CLSID\{8B0E5C1A-4B7E-4F43-9C58-2F6B1D0A7E21}"
+          $dir = "$env:RUNNER_TEMP\arc-installed"
+          $setup = (Get-ChildItem installer-out\*.exe)[0].FullName
+          $p = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$dir`"", '/TASKS="menu,assoc"' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "setup failed: $($p.ExitCode)" }
+          if (-not (Test-Path -LiteralPath "$clsid\InprocServer32")) { throw 'context menu not registered' }
+          if (-not (Test-Path -LiteralPath "$classes\*\shellex\ContextMenuHandlers\arc")) { throw 'file handler missing' }
+          foreach ($ext in '7z','zip','rar','tar','gz','bz2','xz','zst','iso','cab') {
+            $icon = (Get-ItemProperty "$classes\Arc.$ext\DefaultIcon").'(default)'
+            if ($icon -notlike "*arc-gui.exe*,-1??") { throw "bad icon for $ext : $icon" }
+            if ((Get-ItemProperty "$classes\.$ext").'(default)' -ne "Arc.$ext") { throw ".$ext not associated" }
+          }
+          $u = Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+          if ($u.ExitCode -ne 0) { throw "uninstall failed: $($u.ExitCode)" }
+          Start-Sleep 5   # the uninstaller finishes from a temporary copy
+          foreach ($key in $clsid, "$classes\Arc.7z", "$classes\Arc.zip", 'HKCU:\Software\arc') {
+            if (Test-Path -LiteralPath $key) { throw "left behind: $key" }
+          }
+          $left = (Get-ItemProperty 'HKCU:\Software\RegisteredApplications' -ErrorAction SilentlyContinue).arc
+          if ($left) { throw 'RegisteredApplications entry left behind' }
+          Write-Host 'install, register and uninstall verified'
 
       - uses: actions/upload-artifact@v4
         if: always()

@@ -23,6 +23,8 @@ std::optional<fs::path> pickFolder(HWND owner, const wchar_t* title);
 std::optional<fs::path> pickSaveFile(HWND owner, const std::wstring& suggestedName, bool confirmReplace = false);
 
 std::optional<std::wstring> askPassword(HWND owner, bool wrong);
+// A new name for a file or folder inside an archive.
+std::optional<std::wstring> askName(HWND owner, const std::wstring& current, bool isFolder);
 Answer askOverwrite(HWND owner, const fs::path& file);
 
 // ---- Add and extract --------------------------------------------------------
@@ -69,7 +71,10 @@ public:
     bool busy() const { return busy_; }
     bool lowPriority = false;
     std::function<void(bool)> onLowPriority;
-    std::function<std::optional<std::wstring>(int)> password; // called on the UI thread
+    // Called on the UI thread; `owner` is the window the prompt must belong to.
+    std::function<std::optional<std::wstring>(HWND owner, int attempt)> password;
+    // Set while running inside a drag-and-drop: OLE owns the mouse then, so only Esc can cancel.
+    bool duringDrag = false;
 
 private:
     static LRESULT CALLBACK proc(HWND, UINT, WPARAM, LPARAM);

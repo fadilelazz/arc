@@ -70,7 +70,7 @@ Callbacks Runner::callbacks() {
     };
     cb.password = [this](int attempt) {
         std::optional<std::wstring> r;
-        onUi([&] { if (password) r = password(attempt); });
+        onUi([&] { if (password) r = password(window_ ? window_->window() : owner_, attempt); });
         return r;
     };
     cb.overwrite = [this](const fs::path& p) {
@@ -119,6 +119,11 @@ void Runner::showWindow(HWND owner, const std::wstring& title) {
         if (id == IDCANCEL) control.cancel = true;
     };
     refresh();
+    if (duringDrag) {
+        for (int id : {int(idPause), int(IDCANCEL), int(idLow)}) ShowWindow(window_->control(id), SW_HIDE);
+        window_->label(L"Press Esc to cancel.", 20, 144, 300, 18);
+    } else
+        releaseMouse();
     window_->show();
 }
 
@@ -180,6 +185,7 @@ void Runner::run(HWND owner, const std::wstring& title, const std::function<void
         if (got == 0) { quit = true; control.cancel = true; continue; } // keep serving the worker
         if (m.hwnd == sink_ && m.message == kFinished) break;
         if (!window_ && GetTickCount64() - started_ > 400) showWindow(owner, title);
+        if (duringDrag && (GetAsyncKeyState(VK_ESCAPE) & 0x8000)) control.cancel = true;
         if (window_ && IsDialogMessageW(window_->window(), &m)) continue;
         TranslateMessage(&m);
         DispatchMessageW(&m);

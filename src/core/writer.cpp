@@ -88,6 +88,8 @@ public:
     std::wstring password;
     Report* report = nullptr;
     const std::vector<uint32_t>* keep = nullptr; // entries copied from the old archive, listed first
+    const std::map<uint32_t, std::wstring>* renames = nullptr;
+    IInArchive* source = nullptr;
 
 private:
     Progress progress_;
@@ -107,13 +109,22 @@ Z7_COM7F_IMF(UpdateCallback::SetRatioInfo(const UInt64* in, const UInt64* out)) 
 Z7_COM7F_IMF(UpdateCallback::GetUpdateItemInfo(UInt32 index, Int32* newData, Int32* newProps,
                                                UInt32* indexInArchive)) {
     const bool old = keep && index < keep->size();
+    const bool renamed = old && renames && renames->count((*keep)[index]);
     if (newData) *newData = old ? 0 : 1;
-    if (newProps) *newProps = old ? 0 : 1;
+    if (newProps) *newProps = old && !renamed ? 0 : 1;
     if (indexInArchive) *indexInArchive = old ? (*keep)[index] : static_cast<UInt32>(-1);
     return S_OK;
 }
 Z7_COM7F_IMF(UpdateCallback::GetProperty(UInt32 index, PROPID id, PROPVARIANT* value)) {
     try {
+        if (keep && index < keep->size()) { // only asked for renamed entries
+            const uint32_t old = (*keep)[index];
+            const auto name = renames ? renames->find(old) : decltype(renames->end()){};
+            if (renames && name != renames->end() && id == kpidPath) z::put(value, name->second);
+            else if (id == kpidIsAnti) z::put(value, false);
+            else if (source) return source->GetProperty(old, id, value); // unchanged
+            return S_OK;
+        }
         const Item& it = (*items)[index - (keep ? keep->size() : 0)];
         switch (id) {
             case kpidPath: z::put(value, it.name); break;
@@ -160,7 +171,8 @@ Z7_COM7F_IMF(UpdateCallback::CryptoGetTextPassword(BSTR* out)) {
 // Writes `items` with a 7z.dll handler into `target` (or target.001 ...). Returns the files made.
 std::vector<fs::path> write7z(const fs::path& target, const std::vector<Item>& items, Format format,
                               const CreateOptions& o, const Callbacks& cb, Report& report,
-                              IOutArchive* existing = nullptr, const std::vector<uint32_t>* keep = nullptr) {
+                              IOutArchive* existing = nullptr, const std::vector<uint32_t>* keep = nullptr,
+                              const z::Rewrite* job = nullptr) {
     const wchar_t* name = format == Format::SevenZip ? L"7z" : format == Format::Zip ? L"zip"
                           : format == Format::Tar    ? L"tar" : format == Format::GZip ? L"gzip" : L"xz";
     CMyComPtr<IOutArchive> arch = existing;
@@ -209,6 +221,10 @@ std::vector<fs::path> write7z(const fs::path& target, const std::vector<Item>& i
     callback->password = o.password;
     callback->report = &report;
     callback->keep = keep;
+    if (job) {
+        callback->renames = &job->renames;
+        callback->source = job->source;
+    }
 
     HRESULT hr = arch->UpdateItems(out.stream,
                                    static_cast<UInt32>(items.size() + (keep ? keep->size() : 0)), ref);
@@ -282,6 +298,16 @@ Tuning autoTune(Level level, uint32_t cpus, uint64_t freeMemory) {
     const uint64_t blocks = std::max<uint64_t>(1, budget / (dict * 20));
     const uint32_t threads = static_cast<uint32_t>(std::min<uint64_t>(cpus, blocks * 2));
     return {budget < dict * 20 ? 1u : threads, dict};
+}
+
+bool validEntryName(const std::wstring& name) {
+    if (name.empty() || name.size() > 255 || name == L"." || name == L"..") return false;
+    if (name.back() == L' ' || name.back() == L'.') return false;
+    for (wchar_t c : name)
+        if (c < 32 || std::wstring_view(L"<>:\"/\\|?*").find(c) != std::wstring_view::npos) return false;
+    // safeRelativePath() alters reserved device names; a name it would change is not acceptable.
+    const auto safe = safeRelativePath(name);
+    return safe && *safe == fs::path(name);
 }
 
 bool formatFromName(const fs::path& out, CreateOptions& o) {
@@ -447,7 +473,7 @@ Report rewrite(const Rewrite& job, const fs::path& original, const fs::path& tar
     o.format = job.format == L"7z" ? Format::SevenZip : job.format == L"zip" ? Format::Zip : Format::Tar;
     o.password = job.password;
     o.encryptNames = job.headerEncrypted;
-    write7z(target, items, o.format, o, cb, report, job.handler, &keep);
+    write7z(target, items, o.format, o, cb, report, job.handler, &keep, &job);
     report.ok = static_cast<uint64_t>(std::count_if(items.begin(), items.end(), [](const Item& i) { return !i.isDir; }));
     return report;
 }

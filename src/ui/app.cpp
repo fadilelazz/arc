@@ -1,6 +1,9 @@
 // arc-gui: the main window.
 #include "bars.h"
+#include "commands.h"
 #include "dialogs.h"
+#include "register.h"
+#include "../common/shellnames.h"
 #include "dragdrop.h"
 #include "model.h"
 #include "scan.h"
@@ -22,10 +25,10 @@ namespace {
 
 enum Command {
     cmdAdd = 1, cmdExtract, cmdTest, cmdView, cmdDelete, cmdFind, cmdInfo, cmdSettings, cmdScan,
-    cmdOpen = 100, cmdClose, cmdThemeSystem, cmdThemeLight, cmdThemeDark, cmdLowPriority
+    cmdOpen = 100, cmdClose, cmdThemeSystem, cmdThemeLight, cmdThemeDark, cmdLowPriority, cmdIntegration, cmdRename
 };
 constexpr int kSearchId = 50;
-constexpr UINT kDropped = WM_APP + 10;
+constexpr UINT kDropped = WM_APP + 10, kActivate = WM_APP + 11, kUnlockDrag = WM_APP + 12;
 constexpr UINT_PTR kSearchTimer = 1, kStatusTimer = 2;
 const wchar_t* kRegKey = L"Software\\arc";
 
@@ -39,18 +42,9 @@ std::wstring dateText(uint64_t ticks) {
     GetTimeFormatEx(LOCALE_NAME_USER_DEFAULT, TIME_NOSECONDS, &local, nullptr, t, 64);
     return std::wstring(d) + L" " + t;
 }
-std::wstring stemOf(const fs::path& p) {
-    fs::path name = p.filename().stem();
-    if (p.extension() == L".001") name = name.stem();
-    if (name.extension() == L".tar") name = name.stem();
-    return name.wstring();
-}
 bool looksLikeArchive(const fs::path& p) {
-    static const wchar_t* kExt[] = {L".7z", L".zip", L".rar", L".tar", L".gz", L".tgz", L".bz2", L".tbz2", L".xz",
-                                    L".txz", L".zst", L".tzst", L".iso", L".cab", L".001"};
-    const std::wstring e = lowerCase(p.extension().wstring());
     std::error_code ec;
-    return fs::is_regular_file(p, ec) && std::any_of(std::begin(kExt), std::end(kExt), [&](auto k) { return e == k; });
+    return fs::is_regular_file(p, ec) && hasArchiveName(p);
 }
 DWORD readSetting(const wchar_t* name, DWORD fallback) {
     DWORD v = 0, size = sizeof v;
@@ -105,6 +99,11 @@ private:
     bool saveComment(HWND from, const std::wstring& text);
     void viewSelected();
     void deleteSelected();
+    void renameSelected();
+    void modify(const wchar_t* title, const std::function<void(const fs::path&)>& work);
+    void listMenu(LPARAM position);
+    void activate(int row);
+    void unlockForDrag();
     void showInfo();
     void showSettings();
     void beginDrag();
@@ -138,10 +137,10 @@ bool App::create(int show) {
     setThemeChoice(static_cast<ThemeChoice>((std::min)(readSetting(L"Theme", 0), DWORD{2})));
     runner_.lowPriority = readSetting(L"LowPriority", 0) != 0;
     runner_.onLowPriority = [](bool low) { writeSetting(L"LowPriority", low); };
-    runner_.password = [this](int attempt) -> std::optional<std::wstring> {
+    runner_.password = [this](HWND owner, int attempt) -> std::optional<std::wstring> {
         if (attempt == 0 && password_) return password_;
         if (quiet_) return std::nullopt;
-        auto p = askPassword(hwnd_, attempt > 0);
+        auto p = askPassword(owner, attempt > 0);
         if (p) password_ = p;
         return p;
     };
@@ -406,17 +405,10 @@ LRESULT App::listNotify(NMHDR* hdr) {
             refill();
             return 0;
         }
-        case LVN_ITEMACTIVATE: {
-            const int i = reinterpret_cast<NMITEMACTIVATE*>(hdr)->iItem;
-            if (i < 0 || static_cast<size_t>(i) >= rows_.size()) return 0;
-            const int node = rows_[static_cast<size_t>(i)];
-            if (model_.node(node).isDir) {
-                SetWindowTextW(search_, L"");
-                KillTimer(hwnd_, kSearchTimer);
-                navigate(node);
-            } else command(cmdView);
+        case LVN_ITEMACTIVATE:
+            // Not handled here: the list still has the mouse, which would freeze any dialog opened now.
+            PostMessageW(hwnd_, kActivate, static_cast<WPARAM>(reinterpret_cast<NMITEMACTIVATE*>(hdr)->iItem), 0);
             return 0;
-        }
         case LVN_ITEMCHANGED:
         case LVN_ODSTATECHANGED:
             SetTimer(hwnd_, kStatusTimer, 30, nullptr); // batches "select all"
@@ -462,6 +454,17 @@ LRESULT CALLBACK App::searchProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PT
 }
 
 // ---- Actions ----------------------------------------------------------------
+void App::activate(int row) {
+    if (row < 0 || static_cast<size_t>(row) >= rows_.size() || runner_.busy()) return;
+    const int node = rows_[static_cast<size_t>(row)];
+    if (model_.node(node).isDir) {
+        SetWindowTextW(search_, L"");
+        KillTimer(hwnd_, kSearchTimer);
+        navigate(node);
+    } else
+        command(cmdView);
+}
+
 bool App::guard(const std::function<void()>& work) {
     try {
         work();
@@ -539,7 +542,7 @@ void App::open(const fs::path& file, std::optional<std::wstring> password) {
 
 void App::createNew(const std::vector<fs::path>& inputs) {
     if (inputs.empty()) return;
-    const std::wstring name = inputs.size() == 1 ? stemOf(inputs[0]) : inputs[0].parent_path().filename().wstring();
+    const std::wstring name = inputs.size() == 1 ? archiveStem(inputs[0]) : inputs[0].parent_path().filename().wstring();
     const fs::path suggested = inputs[0].parent_path() / ((name.empty() ? L"archive" : name) + L".7z");
     const auto request = showAddDialog(hwnd_, inputs, suggested);
     if (!request) return;
@@ -554,14 +557,14 @@ void App::createNew(const std::vector<fs::path>& inputs) {
     report(r, L"");
 }
 
-void App::addInto(const std::vector<fs::path>& inputs) {
-    const std::wstring folder = model_.path(folder_);
+// Changes the open archive on disk, then lists it again (also after a failure).
+void App::modify(const wchar_t* title, const std::function<void(const fs::path&)>& work) {
     const fs::path file = file_;
-    Report r;
+    const std::wstring folder = model_.path(folder_);
     archive_.reset(); // Windows cannot replace a file that is still open
     std::exception_ptr failure;
     try {
-        runner_.run(hwnd_, L"Adding", [&] { r = Archive::update(file, {}, inputs, folder, runner_.callbacks()); });
+        runner_.run(hwnd_, title, [&] { work(file); });
     } catch (...) { failure = std::current_exception(); }
     try {
         load(file);
@@ -573,6 +576,12 @@ void App::addInto(const std::vector<fs::path>& inputs) {
     updateChrome();
     refill();
     if (failure) std::rethrow_exception(failure);
+}
+
+void App::addInto(const std::vector<fs::path>& inputs) {
+    const std::wstring folder = model_.path(folder_);
+    Report r;
+    modify(L"Adding", [&](const fs::path& file) { r = Archive::update(file, {}, inputs, folder, runner_.callbacks()); });
     report(r, L"");
 }
 
@@ -609,7 +618,7 @@ void App::extractTo(const fs::path& destination, const std::vector<int>& nodes, 
 void App::extractCommand() {
     if (!archive_) return;
     const auto nodes = selection();
-    const auto request = showExtractDialog(hwnd_, file_, stemOf(file_), nodes.size());
+    const auto request = showExtractDialog(hwnd_, file_, archiveStem(file_), nodes.size());
     if (!request) return;
     extractTo(request->destination, request->selectedOnly ? nodes : std::vector<int>{}, request->overwrite);
     if (request->openAfter)
@@ -733,31 +742,55 @@ void App::deleteSelected() {
     if (!confirm(hwnd_, L"Delete from archive?",
                  number(indices.size()) + L" item(s) will be removed from the archive. This cannot be undone."))
         return;
-    const fs::path file = file_;
-    const std::wstring folder = model_.path(folder_);
     std::error_code ec;
     // Item numbers are only valid for the file that was listed.
-    if (fs::file_size(file, ec) != fileSize_ || fileMTime(file) != fileTime_) {
-        open(file);
+    if (fs::file_size(file_, ec) != fileSize_ || fileMTime(file_) != fileTime_) {
+        open(file_);
         throw Error(Status::Failed, "the archive changed on disk and was reloaded; select the items again");
     }
     Report r;
-    archive_.reset();
-    std::exception_ptr failure;
-    try {
-        runner_.run(hwnd_, L"Deleting", [&] { r = Archive::update(file, indices, {}, L"", runner_.callbacks()); });
-    } catch (...) { failure = std::current_exception(); }
-    try {
-        load(file);
-        folder_ = model_.find(folder);
-    } catch (...) {
-        unload();
-        if (!failure) failure = std::current_exception();
-    }
-    updateChrome();
-    refill();
-    if (failure) std::rethrow_exception(failure);
+    modify(L"Deleting", [&](const fs::path& file) { r = Archive::update(file, indices, {}, L"", runner_.callbacks()); });
     report(r, L"");
+}
+
+void App::renameSelected() {
+    const auto nodes = selection();
+    if (!archive_ || !editable_ || nodes.size() != 1) return;
+    const Node& node = model_.node(nodes[0]);
+    const std::wstring from = model_.path(nodes[0]), old = node.name;
+    const auto name = askName(hwnd_, old, node.isDir); // `node` is stale after modify()
+    if (!name || *name == old) return;
+    modify(L"Renaming", [&](const fs::path& file) { Archive::rename(file, from, *name, runner_.callbacks()); });
+    for (size_t i = 0; i < rows_.size(); ++i)
+        if (model_.node(rows_[i]).name == *name) {
+            ListView_SetItemState(list_, static_cast<int>(i), LVIS_SELECTED | LVIS_FOCUSED,
+                                  LVIS_SELECTED | LVIS_FOCUSED);
+            ListView_EnsureVisible(list_, static_cast<int>(i), FALSE);
+            break;
+        }
+}
+
+void App::listMenu(LPARAM position) {
+    const auto nodes = selection();
+    if (!archive_ || nodes.empty()) return;
+    POINT p{GET_X_LPARAM(position), GET_Y_LPARAM(position)};
+    if (position == -1) { // opened from the keyboard
+        RECT r{};
+        ListView_GetItemRect(list_, ListView_GetNextItem(list_, -1, LVNI_SELECTED), &r, LVIR_LABEL);
+        p = {r.left, r.bottom};
+        ClientToScreen(list_, &p);
+    }
+    const bool one = nodes.size() == 1;
+    HMENU menu = CreatePopupMenu();
+    AppendMenuW(menu, MF_STRING | (one ? 0 : MF_GRAYED), cmdView, L"Open");
+    AppendMenuW(menu, MF_STRING, cmdExtract, L"Extract...");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING | (one && editable_ ? 0 : MF_GRAYED), cmdRename, L"Rename\tF2");
+    AppendMenuW(menu, MF_STRING | (editable_ ? 0 : MF_GRAYED), cmdDelete, L"Delete\tDel");
+    const int id = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, hwnd_, nullptr);
+    DestroyMenu(menu);
+    if (id == cmdView && one && model_.node(nodes[0]).isDir) navigate(nodes[0]);
+    else if (id) command(id);
 }
 
 bool App::saveComment(HWND from, const std::wstring& text) {
@@ -838,6 +871,7 @@ void App::showSettings() {
     CheckMenuRadioItem(menu, cmdThemeSystem, cmdThemeDark, cmdThemeSystem + (std::min)(theme, DWORD{2}), MF_BYCOMMAND);
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING | (runner_.lowPriority ? MF_CHECKED : 0), cmdLowPriority, L"Work at low priority");
+    AppendMenuW(menu, MF_STRING, cmdIntegration, L"Explorer integration...");
     POINT p;
     GetCursorPos(&p);
     const int id = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, hwnd_, nullptr);
@@ -845,10 +879,17 @@ void App::showSettings() {
     if (id) command(id);
 }
 
+// Windows' drag loop owns the mouse, so nothing clickable may appear inside it. A password is asked
+// for before the drag starts, and errors are shown after it ends.
 void App::beginDrag() {
     const auto nodes = selection();
     if (!archive_ || nodes.empty() || runner_.busy()) return;
     guard([&] {
+        const auto indices = model_.indices(nodes);
+        if (!indices.empty() && archive_->needsPassword(indices)) {
+            PostMessageW(hwnd_, kUnlockDrag, 0, 0);
+            return;
+        }
         const fs::path dir = newTempDir();
         const std::wstring base = model_.path(folder_);
         const fs::path safeBase = safeRelativePath(base).value_or(fs::path());
@@ -857,22 +898,32 @@ void App::beginDrag() {
             if (auto rel = safeRelativePath(model_.path(n)))
                 files.push_back(dir / (safeBase.empty() ? *rel : rel->lexically_relative(safeBase)));
         if (files.empty()) return;
-        const auto indices = model_.indices(nodes);
+        Report r;
+        std::exception_ptr failure;
         // Nothing is extracted until the user actually drops.
         const std::function<bool()> materialize = [&] {
-            return guard([&] {
-                Report r;
+            try {
+                runner_.duringDrag = true;
                 runner_.run(hwnd_, L"Extracting",
                             [&] { r = archive_->extract(dir, Overwrite::All, indices, base); });
-                if (!r.problems.empty()) {
-                    report(r, L"");
-                    throw Error(Status::Cancelled, "incomplete"); // never hand over a partial set
-                }
-            });
+            } catch (...) { failure = std::current_exception(); }
+            runner_.duringDrag = false;
+            return !failure && r.problems.empty(); // never hand over a partial set
         };
         dragging_ = true;
         dragFilesOut(files, materialize);
         dragging_ = false;
+        if (failure) std::rethrow_exception(failure);
+        report(r, L"");
+    });
+}
+
+void App::unlockForDrag() {
+    if (!archive_ || runner_.busy()) return;
+    const auto indices = model_.indices(selection());
+    guard([&] {
+        runner_.run(hwnd_, L"Checking the password", [&] { archive_->unlock(indices); });
+        choose(hwnd_, L"Password accepted", L"Drag the files again to copy them out.", {L"OK"});
     });
 }
 
@@ -905,6 +956,8 @@ void App::command(int id) {
             case cmdScan: scanFiles(); break;
             case cmdView: viewSelected(); break;
             case cmdDelete: deleteSelected(); break;
+            case cmdRename: renameSelected(); break;
+            case cmdIntegration: showIntegrationDialog(hwnd_); break;
             case cmdFind: SetFocus(search_); SendMessageW(search_, EM_SETSEL, 0, -1); break;
             case cmdInfo: showInfo(); break;
             case cmdSettings: showSettings(); break;
@@ -945,6 +998,7 @@ bool App::handleKey(const MSG& m) {
     else if (inSearch) return false;
     else if (ctrl && m.wParam == 'A') { ListView_SetItemState(list_, -1, LVIS_SELECTED, LVIS_SELECTED); }
     else if (m.wParam == VK_DELETE) command(cmdDelete);
+    else if (m.wParam == VK_F2) command(cmdRename);
     else if (m.wParam == VK_BACK) { if (folder_ != Model::kRoot) navigate(model_.node(folder_).parent); }
     else return false;
     return true;
@@ -986,6 +1040,12 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
         }
         case WM_SETFOCUS: SetFocus(list_); return 0;
         case kDropped: dropped(std::move(pendingDrop_)); return 0;
+        case kActivate: activate(static_cast<int>(wp)); return 0;
+        case kUnlockDrag: unlockForDrag(); return 0;
+        case WM_CONTEXTMENU:
+            if (reinterpret_cast<HWND>(wp) != list_) break;
+            listMenu(lp);
+            return 0;
         case WM_SETTINGCHANGE:
         case WM_THEMECHANGED:
         case WM_SYSCOLORCHANGE:
@@ -1061,9 +1121,15 @@ int App::selfTest(const fs::path& archive, const fs::path& screenshot, bool dark
     next(L"add");
     showAddDialog(hwnd_, {archive}, folder / L"example.7z");
     next(L"extract");
-    showExtractDialog(hwnd_, file_, stemOf(file_), 2);
+    showExtractDialog(hwnd_, file_, archiveStem(file_), 2);
     next(L"password");
+    SetCapture(list_); // as during a double-click; the dialog must take the mouse back
     askPassword(hwnd_, false);
+    if (Dialog::testCaptured) return 5;
+    next(L"rename");
+    askName(hwnd_, L"holiday photos.zip", false);
+    next(L"integration");
+    showIntegrationDialog(hwnd_);
     next(L"overwrite");
     askOverwrite(hwnd_, archive);
     next(L"progress");
@@ -1098,6 +1164,18 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int show) {
     const bool testing = args.size() >= 2 && args[0] == L"--selftest";
 
     int result = 1;
+    // Commands from the Explorer menu and the installer run without the main window.
+    if (!args.empty() && args[0].rfind(L"--", 0) == 0 && !testing) {
+        try {
+            if (!Canvas::init()) throw Error(Status::Failed, "Direct2D is not available");
+            if (!runCommandLine(args, result)) result = 2;
+        } catch (const std::exception& e) {
+            MessageBoxW(nullptr, widen(e.what()).c_str(), L"arc", MB_ICONERROR);
+        }
+        Canvas::shutdown();
+        OleUninitialize();
+        return result;
+    }
     try {
         initEngine();
         if (!Canvas::init()) throw Error(Status::Failed, "Direct2D is not available");

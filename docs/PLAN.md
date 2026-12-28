@@ -2,8 +2,9 @@
 
 1. **Engine + CLI** (done, see README)
 2. **Main window** (done): virtual list, breadcrumbs, search, dark/light, drag and drop
-3. **Dialogs** (done, except rename): add, extract, password, progress, test, info, comments, Defender scan
-4. **Explorer integration and installer**
+3. **Dialogs** (done): add, extract, password, progress, test, info, comments, Defender scan
+4. **Explorer integration and installer** (done): rename, classic context menu, associations, Inno Setup
+5. Later: Windows 11 top-level menu, SFX builder
 
 ## Phase 4 requirements
 - Per-user classic context menu under `HKCU\Software\Classes` (no signing needed). Windows 11 modern menu later.

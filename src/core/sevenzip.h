@@ -1,6 +1,7 @@
 // Internal: everything that touches the 7-Zip SDK headers.
 #pragma once
 #include "arc.h"
+#include <map>
 
 #include "Common/MyWindows.h"
 #include "Common/MyCom.h"
@@ -80,6 +81,8 @@ struct Rewrite {
     std::wstring folder;
     std::wstring password;              // empty = not encrypted
     bool headerEncrypted = false;
+    std::map<uint32_t, std::wstring> renames; // entry index -> new path
+    IInArchive* source = nullptr;       // needed for renames: old properties are copied from it
 };
 // Writes the new archive to `target`; `original` is never packed into itself.
 Report rewrite(const Rewrite& job, const fs::path& original, const fs::path& target, const Callbacks& cb);

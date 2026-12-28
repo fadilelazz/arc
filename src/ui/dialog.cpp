@@ -25,6 +25,7 @@ Dialog::Dialog(HWND owner, const std::wstring& title, int width, int height) : o
     wc.lpfnWndProc = proc;
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.hIcon = LoadIconW(wc.hInstance, MAKEINTRESOURCEW(1)); // shown in the taskbar for Explorer commands
     wc.lpszClassName = L"ArcDialog";
     RegisterClassW(&wc);
     dpi_ = owner ? GetDpiForWindow(owner) : GetDpiForSystem();
@@ -33,14 +34,16 @@ Dialog::Dialog(HWND owner, const std::wstring& title, int width, int height) : o
     back_ = CreateSolidBrush(palette().surface);
     field_ = CreateSolidBrush(palette().window);
 
-    const DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN, ex = WS_EX_DLGMODALFRAME;
+    const DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
+    // With no visible owner (commands from Explorer) the dialog needs its own taskbar button.
+    const DWORD ex = WS_EX_DLGMODALFRAME | (owner && IsWindowVisible(owner) ? 0 : WS_EX_APPWINDOW);
     RECT r{0, 0, MulDiv(width, static_cast<int>(dpi_), 96), MulDiv(height, static_cast<int>(dpi_), 96)};
     AdjustWindowRectExForDpi(&r, style, FALSE, ex, dpi_);
     const int w = r.right - r.left, h = r.bottom - r.top;
     RECT o{};
     MONITORINFO mi{sizeof mi};
     GetMonitorInfoW(MonitorFromWindow(owner, MONITOR_DEFAULTTOPRIMARY), &mi);
-    if (!owner || !GetWindowRect(owner, &o) || IsIconic(owner)) o = mi.rcWork;
+    if (!owner || !IsWindowVisible(owner) || IsIconic(owner) || !GetWindowRect(owner, &o)) o = mi.rcWork;
     const int x = std::clamp<int>((o.left + o.right - w) / 2, mi.rcWork.left,
                                   (std::max)(mi.rcWork.left, mi.rcWork.right - w));
     const int y = std::clamp<int>((o.top + o.bottom - h) / 2, mi.rcWork.top,
@@ -151,6 +154,7 @@ int Dialog::run() {
     if (!hwnd_) return IDCANCEL;
     const bool wasEnabled = owner_ && IsWindowEnabled(owner_);
     if (owner_) EnableWindow(owner_, FALSE);
+    releaseMouse();
     show();
     if (HWND first = GetNextDlgTabItem(hwnd_, nullptr, FALSE)) SetFocus(first);
     if (!testShot.empty()) {
@@ -163,6 +167,7 @@ int Dialog::run() {
             }
             Sleep(10);
         }
+        if (GetCapture()) testCaptured = true;
         saveWindowBitmap(hwnd_, testShot.c_str());
         close(IDCANCEL);
     }
@@ -317,6 +322,13 @@ LRESULT CALLBACK Dialog::proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     auto* d = reinterpret_cast<Dialog*>(GetWindowLongPtrW(h, GWLP_USERDATA));
     if (msg == WM_NCDESTROY && d) d->hwnd_ = nullptr;
     return d ? d->message(msg, wp, lp) : DefWindowProcW(h, msg, wp, lp);
+}
+
+void releaseMouse() {
+    if (HWND held = GetCapture()) {
+        SendMessageW(held, WM_CANCELMODE, 0, 0);
+        ReleaseCapture();
+    }
 }
 
 int textHeight(HWND reference, const std::wstring& text, int width) {

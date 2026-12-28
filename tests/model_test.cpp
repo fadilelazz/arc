@@ -1,4 +1,5 @@
 // Unit tests for the list model, including a 100,000-entry timing run.
+#include "../src/common/shellnames.h"
 #include "../src/ui/model.h"
 #include <chrono>
 #include <cstdio>
@@ -52,6 +53,15 @@ int main() {
     CHECK(!found.empty() && big.size() == 33334);
     auto ms = [](auto d) { return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(d).count(); };
     std::printf("100k entries: build %lld ms, search + sort %lld ms\n", ms(t1 - t0), ms(t2 - t1));
+    // Names shared by the Explorer menu and the commands it runs
+    CHECK(hasArchiveName(L"a.ZIP") && hasArchiveName(L"a.tar.gz") && !hasArchiveName(L"a.txt"));
+    CHECK(archiveStem(L"photos.tar.gz") == L"photos" && archiveStem(L"photos.7z.001") == L"photos");
+    CHECK(newArchiveBase({L"d/report.docx"}, false) == L"report");
+    CHECK(newArchiveBase({L"d/my.project"}, true) == L"my.project");
+    CHECK(newArchiveBase({L"stuff/a.txt", L"stuff/b.txt"}, false) == L"stuff");
+    CHECK(newArchiveBase({L"/a", L"/b"}, false) == L"archive");
+    int taken = 2;
+    CHECK(freeName(L"d", L"x", L".7z", [&](auto&) { return taken-- > 0; }).filename() == L"x (3).7z");
     std::printf("%d failure(s)\n", failures);
     return failures ? 1 : 0;
 }

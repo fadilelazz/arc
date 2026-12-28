@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Draws assets/arc.ico (needs Pillow). The .ico is committed, so builds do not need this script."""
 from pathlib import Path
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 BIG = 1024
 
@@ -34,7 +34,39 @@ def draw(small: bool) -> Image.Image:
     return img
 
 
-sizes = [16, 24, 32, 48, 64, 256]
-images = [draw(s <= 24).resize((s, s), Image.LANCZOS) for s in sizes]
-out = Path(__file__).with_name("arc.ico")
-images[-1].save(out, format="ICO", sizes=[(s, s) for s in sizes], append_images=images[:-1])
+BADGES = {"7z": (46, 125, 50), "zip": (198, 120, 0), "rar": (123, 31, 162), "tar": (93, 64, 55),
+          "gz": (0, 121, 107), "bz2": (173, 20, 87), "xz": (69, 90, 100), "zst": (191, 54, 12),
+          "iso": (55, 71, 79), "cab": (40, 53, 147)}
+
+
+def badge(img: Image.Image, text: str, colour) -> Image.Image:
+    """A coloured label across the bottom with the format name."""
+    img = img.copy()
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle([40, 560, BIG - 40, BIG - 24], radius=110, fill=colour + (255,),
+                        outline=(255, 255, 255, 255), width=28)
+    size = 340
+    while True:
+        font = ImageFont.truetype("DejaVuSans-Bold.ttf", size)
+        if d.textlength(text, font=font) <= BIG - 180:
+            break
+        size -= 10
+    d.text((BIG / 2, (560 + BIG - 24) / 2), text, font=font, fill=(255, 255, 255, 255), anchor="mm")
+    return img
+
+
+def save(name: str, label: str = "", colour=None) -> None:
+    sizes = [16, 24, 32, 48, 64, 256]
+    images = []
+    for s in sizes:
+        img = draw(s <= 24)
+        if label and s >= 32:  # unreadable any smaller
+            img = badge(img, label, colour)
+        images.append(img.resize((s, s), Image.LANCZOS))
+    out = Path(__file__).with_name(name)
+    images[-1].save(out, format="ICO", sizes=[(s, s) for s in sizes], append_images=images[:-1])
+
+
+save("arc.ico")
+for key, colour in BADGES.items():
+    save(f"arc-{key}.ico", key.upper(), colour)

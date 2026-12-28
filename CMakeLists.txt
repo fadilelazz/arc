@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(arc VERSION 0.3.0 LANGUAGES C CXX)
+project(arc VERSION 0.4.0 LANGUAGES C CXX)
 if(WIN32)
   enable_language(RC)
 endif()
@@ -72,6 +72,8 @@ if(WIN32)
     src/ui/app.cpp
     src/ui/archive_dialogs.cpp
     src/ui/bars.cpp
+    src/ui/commands.cpp
+    src/ui/register.cpp
     src/ui/dialog.cpp
     src/ui/dialogs.cpp
     src/ui/pickers.cpp
@@ -83,13 +85,31 @@ if(WIN32)
     src/ui/theme.cpp)
   target_link_libraries(arc-gui PRIVATE arccore advapi32 comctl32 d2d1 dwmapi dwrite gdi32 ole32 oleaut32
     shell32 shlwapi user32 uuid uxtheme)
-  target_compile_definitions(arc-gui PRIVATE _WIN32_WINNT=0x0A00 WINVER=0x0A00)
+  target_compile_definitions(arc-gui PRIVATE _WIN32_WINNT=0x0A00 WINVER=0x0A00
+    ARC_VERSION_W=L"${PROJECT_VERSION}")
   if(MSVC)
     target_sources(arc-gui PRIVATE src/ui/app.manifest)
     target_compile_options(arc-gui PRIVATE /W4 /utf-8 /permissive-)
   else()
     target_sources(arc-gui PRIVATE src/ui/app.rc)
     target_link_options(arc-gui PRIVATE -municode -static)
+  endif()
+endif()
+
+if(WIN32)
+  # Explorer context menu handler, and the harness that exercises it in CI.
+  add_library(arcshell SHARED src/shell/arcshell.cpp src/shell/arcshell.def src/shell/icon.rc)
+  target_compile_definitions(arcshell PRIVATE UNICODE _UNICODE NOMINMAX _WIN32_WINNT=0x0A00)
+  target_link_libraries(arcshell PRIVATE gdi32 ole32 shell32 user32 uuid)
+  add_executable(shell_test tests/shell_test.cpp)
+  target_compile_definitions(shell_test PRIVATE UNICODE _UNICODE NOMINMAX _WIN32_WINNT=0x0A00)
+  target_link_libraries(shell_test PRIVATE ole32 shell32 user32 uuid)
+  if(MINGW)
+    set_target_properties(arcshell PROPERTIES PREFIX "")
+    target_link_options(arcshell PRIVATE -static)
+    target_link_options(shell_test PRIVATE -municode -static)
+  else()
+    target_compile_options(arcshell PRIVATE /W4 /utf-8 /permissive-)
   endif()
 endif()
 

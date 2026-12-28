@@ -48,6 +48,7 @@ public:
 
     // CI: when set, run() saves a picture of the dialog here and closes it.
     static inline std::wstring testShot;
+    static inline bool testCaptured = false; // a dialog opened while something held the mouse
 
 private:
     static LRESULT CALLBACK proc(HWND, UINT, WPARAM, LPARAM);
@@ -62,6 +63,10 @@ private:
     int result_ = IDCANCEL, primary_ = IDOK;
     bool done_ = false;
 };
+
+// Ends any mouse capture on this thread. A control that still holds it (a list in the middle of a
+// click) would otherwise receive every click meant for a new window.
+void releaseMouse();
 
 // Height in 96-DPI units that `text` needs when wrapped to `width` units.
 int textHeight(HWND reference, const std::wstring& text, int width);
