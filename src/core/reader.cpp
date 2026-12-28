@@ -8,7 +8,16 @@
 namespace arc {
 namespace {
 std::wstring lowerName(std::wstring s) {
-    for (auto& c : s) c = static_cast<wchar_t>(std::towlower(c));
+    if (!s.empty()) {
+#ifdef _WIN32
+        LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_LOWERCASE,
+                      s.data(), static_cast<int>(s.size()),
+                      s.data(), static_cast<int>(s.size()),
+                      nullptr, nullptr, 0);
+#else
+        for (auto& c : s) c = static_cast<wchar_t>(std::towlower(c));
+#endif
+    }
     return s;
 }
 }
@@ -47,7 +56,16 @@ constexpr int kPasswordAttempts = 3;
 namespace Op = NArchive::NExtract::NOperationResult;
 
 std::wstring lower(std::wstring s) {
-    for (auto& c : s) c = static_cast<wchar_t>(std::towlower(c));
+    if (!s.empty()) {
+#ifdef _WIN32
+        LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_LOWERCASE,
+                      s.data(), static_cast<int>(s.size()),
+                      s.data(), static_cast<int>(s.size()),
+                      nullptr, nullptr, 0);
+#else
+        for (auto& c : s) c = static_cast<wchar_t>(std::towlower(c));
+#endif
+    }
     return s;
 }
 
