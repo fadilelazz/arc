@@ -1,3 +1,4 @@
+ 
 <p align="center">
   <img src="assets/banner.jpg" alt="ARC — Fast. Modern. Open Source." width="100%">
 </p>
@@ -6,12 +7,12 @@
 
 **A fast, free, open-source archive manager for Windows.**
 
-[Download Latest Release](https://github.com/skrs3/arc/releases/latest) · [Features](#features) · [Formats](#supported-formats) · [Report a Bug](https://github.com/skrs3/arc/issues) · [View Source](https://github.com/skrs3/arc)
+[Download Latest Release](https://github.com/skrs3/arc/releases/latest) · [Features](#features) · [Supported Formats](#supported-formats) · [Report a Bug](https://github.com/skrs3/arc/issues) · [View Source](https://github.com/skrs3/arc)
 
-[https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?style=flat-square&logo=windows]
-[https://img.shields.io/badge/C%2B%2B-20-00599C?style=flat-square&logo=cplusplus]
-[https://img.shields.io/badge/License-MIT-00b894?style=flat-square]
-[https://img.shields.io/badge/Price-Free-00b894?style=flat-square]
+![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?style=flat-square&logo=windows)
+![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?style=flat-square&logo=cplusplus)
+![License](https://img.shields.io/badge/License-MIT-00b894?style=flat-square)
+![Price](https://img.shields.io/badge/Price-Free-00b894?style=flat-square)
 
 **No ads. No evaluation popups. No unnecessary background services.**
 
@@ -49,8 +50,8 @@ Designed to stay out of your way, ARC integrates directly into Windows Explorer 
 
 ## Installation
 
-1. Download `ARC-<version>-setup.exe` from the [latest release](https://github.com/skrs3/arc/releases/latest).
-2. Run the installer. No administrator rights are required.
+1. Download the installer from the [latest release](https://github.com/skrs3/arc/releases/latest).
+2. Run the installer.
 3. Choose your installation directory and click **Install**.
 4. Select your preferred file associations and Windows Explorer context-menu options.
 5. Click **Finish**.
@@ -75,7 +76,7 @@ You can also modify or uninstall ARC through:
 | **Defender Scan** | Integrated Microsoft Defender scanning. |
 | **Drag & Drop** | Add files to archives and extract files using drag and drop. |
 | **Archive Editing** | Browse, search, test, view, rename and delete archive contents. |
-| **Silent Updates** | Checks once daily and notifies you when an update is available. Optional during setup or in Settings. |
+| **Silent Updates** | Checks once daily and notifies you when an update is available. Can be disabled during setup or in Settings. |
 
 ### Windows Explorer Integration
 
@@ -100,7 +101,7 @@ Work directly with archive contents without manually extracting everything first
 - Rename entries using `F2`.
 - Delete entries using `Del`.
 
-Supported for `.7z`, `.zip` and `.tar`.
+Supported for `.7z`, `.zip` and `.tar` archives.
 
 ## Supported Formats
 
