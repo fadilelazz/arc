@@ -3,7 +3,7 @@
 1. **Engine + CLI** (done, see README)
 2. **Main window** (done): virtual list, breadcrumbs, search, dark/light, drag and drop
 3. **Dialogs** (done): add, extract, password, progress, test, info, comments, Defender scan
-4. **Explorer integration and installer** (done): rename, classic context menu, associations, Inno Setup
+4. **Explorer integration and installer** (done): rename, classic context menu, associations, installer (now ARC's own setup, `src/setup`)
 5. Later: Windows 11 top-level menu, SFX builder
 
 ## Phase 4 requirements

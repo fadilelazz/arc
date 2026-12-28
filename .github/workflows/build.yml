@@ -40,7 +40,8 @@ jobs:
             Copy-Item -Destination dist\7-Zip-License.txt
 
       - name: Configure
-        run: cmake -S . -B build -A x64
+        shell: pwsh
+        run: cmake -S . -B build -A x64 "-DARC_7Z_DIR=$($PWD.Path.Replace('\','/'))/dist"
 
       - name: Build (Release)
         run: cmake --build build --config Release --parallel
@@ -55,20 +56,10 @@ jobs:
           path: dist/
           if-no-files-found: error
 
-      - name: Build the installer
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          if (-not (Test-Path $iscc)) { choco install innosetup --no-progress -y }
-          $version = (Select-String -Path CMakeLists.txt -Pattern '^project\(arc VERSION ([0-9.]+)').Matches[0].Groups[1].Value
-          & $iscc /Qp "/DVersion=$version" "/DSource=$PWD\dist" installer\arc.iss
-          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup failed' }
-
       - uses: actions/upload-artifact@v4
         with:
           name: arc-setup
-          path: installer-out/*.exe
+          path: build/installer-out/*.exe
           if-no-files-found: error
 
       - name: Smoke tests
@@ -132,19 +123,31 @@ jobs:
           Gui '--extract-named', '--quiet', "$w\note.7z"
           if (-not (Test-Path "$w\note\note.txt")) { throw 'extract to folder failed' }
 
-      - name: Installer (upgrade clean-up, names, no shortcuts, options, uninstall)
+      - name: Setup screenshots (every page, light and dark)
+        shell: pwsh
+        timeout-minutes: 3
+        run: |
+          $setup = (Get-ChildItem build\installer-out\*.exe)[0].FullName
+          $p = Start-Process $setup -ArgumentList '--shots', 'shots' -PassThru
+          if (-not $p.WaitForExit(90000)) { $p.Kill(); throw 'setup hung' }
+          if ($p.ExitCode -ne 0) { throw "screenshots failed: $($p.ExitCode)" }
+
+      - name: Installer (upgrade clean-up, no shortcuts, options, Installed apps, uninstall)
         shell: pwsh
         timeout-minutes: 5
         run: |
           $ErrorActionPreference = 'Stop'
           $classes = 'HKCU:\Software\Classes'
           $clsid = "$classes\CLSID\{C4A7F2D9-61B3-4C8A-A0E5-93D2B7F41C68}"
+          $uninstall = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
+          $inno = "$uninstall\{5E2B7C0D-93A1-4E55-8E0B-7A2C44D1F9B6}_is1"
           $oldApp = "$classes\Applications\arc-gui.exe"
           $dir = "$env:RUNNER_TEMP\arc-installed"
-          $setup = (Get-ChildItem installer-out\*.exe)[0].FullName
-          function Setup([string]$tasks) {
-            $p = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$dir`"", $tasks -Wait -PassThru
-            if ($p.ExitCode -ne 0) { throw "setup failed: $($p.ExitCode)" }
+          $setup = (Get-ChildItem build\installer-out\*.exe)[0].FullName
+          function Run([string]$exe, [string[]]$a) {
+            $p = Start-Process $exe -ArgumentList $a -PassThru
+            if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "hung: $exe $a" }
+            if ($p.ExitCode -ne 0) { throw "$exe $a : exit code $($p.ExitCode)" }
           }
           function Shortcuts {
             $roots = [Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('CommonPrograms'),
@@ -153,41 +156,54 @@ jobs:
             @(Get-ChildItem $roots -Recurse -Filter '*.lnk' -ErrorAction SilentlyContinue | Where-Object BaseName -eq 'arc')
           }
 
-          # What a 0.4.0 installation left behind.
+          # What earlier versions left behind.
           New-Item -Force "$oldApp\shell\open\command" | Out-Null
+          New-Item -Force $inno | Out-Null
           New-Item -ItemType Directory -Force "$([Environment]::GetFolderPath('Programs'))\arc", $dir | Out-Null
           Set-Content "$([Environment]::GetFolderPath('Programs'))\arc\arc.lnk" 'old'
-          Set-Content "$dir\arc-gui.exe" 'old'
+          foreach ($old in 'ARC.exe', 'arc-gui.exe', 'unins000.exe') { Set-Content "$dir\$old" 'old' }
 
-          Setup '/TASKS="menu,assoc"'
+          Run $setup '--quiet', '--dir', "`"$dir`""
           if (Test-Path $oldApp) { throw 'old Open with entry left behind' }
-          if (Test-Path "$dir\arc-gui.exe") { throw 'old program left behind' }
+          if (Test-Path $inno) { throw 'second Installed apps entry left behind' }
+          foreach ($old in 'arc-gui.exe', 'unins000.exe') { if (Test-Path "$dir\$old") { throw "$old left behind" } }
           if (Shortcuts) { throw "shortcuts exist: $(Shortcuts)" }
-          foreach ($exe in 'ARC.exe', 'arc-cli.exe') {
-            if (-not (Test-Path "$dir\$exe")) { throw "$exe not installed" }
+          foreach ($file in 'ARC.exe', 'arc-cli.exe', '7z.dll', 'uninstall.exe') {
+            if (-not (Test-Path "$dir\$file")) { throw "$file not installed" }
           }
-          $info = (Get-Item "$dir\ARC.exe").VersionInfo
-          if ($info.ProductName -cne 'ARC' -or $info.FileDescription -cne 'ARC') { throw "version info: $($info.ProductName) / $($info.FileDescription)" }
-          $name = (Get-ItemProperty "$classes\Applications\ARC.exe").FriendlyAppName
-          if ($name -cne 'ARC') { throw "FriendlyAppName is '$name'" }
+          $app = Get-ItemProperty "$uninstall\ARC"
+          if ($app.DisplayName -cne 'ARC' -or -not $app.UninstallString -or -not $app.ModifyPath) { throw 'bad Installed apps entry' }
           if (-not (Test-Path -LiteralPath "$clsid\InprocServer32")) { throw 'context menu not registered' }
-          if (-not (Test-Path -LiteralPath "$classes\*\shellex\ContextMenuHandlers\ARC")) { throw 'file handler missing' }
-          foreach ($ext in '7z','zip','rar','tar','gz','bz2','xz','zst','iso','cab') {
-            $icon = (Get-ItemProperty "$classes\Arc.$ext\DefaultIcon").'(default)'
-            if ($icon -notlike '*\ARC.exe",0') { throw "bad icon for $ext : $icon" }
+          foreach ($ext in '7z','zip','rar','tar','gz','bz2','xz','zst','cab') {
             if ((Get-ItemProperty "$classes\.$ext").'(default)' -ne "Arc.$ext") { throw ".$ext not associated" }
           }
+          if (Test-Path "$classes\Arc.iso") { throw 'ISO must be off by default' }
 
-          # Updating with both options unticked switches both off.
-          Setup '/MERGETASKS="!menu,!assoc"'
+          # Installing again with both switched off, then on again.
+          Run $setup '--quiet', '--types', 'none', '--menu', 'off'
           if (Test-Path -LiteralPath $clsid) { throw 'menu still registered' }
           if (Test-Path "$classes\Arc.zip") { throw 'file types still registered' }
-          Setup '/MERGETASKS="menu,assoc"'
+          Run $setup '--quiet'
+          if (Test-Path "$classes\Arc.zip") { throw 'an update must keep the choices' }
+          Run $setup '--quiet', '--types', 'default', '--menu', 'on'
 
-          $u = Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
-          if ($u.ExitCode -ne 0) { throw "uninstall failed: $($u.ExitCode)" }
-          Start-Sleep 5   # the uninstaller finishes from a temporary copy
-          foreach ($key in $clsid, "$classes\Arc.7z", "$classes\Arc.zip", "$classes\Applications\ARC.exe", 'HKCU:\Software\arc') {
+          function Gone {
+            for ($i = 0; $i -lt 30 -and (Test-Path $dir); $i++) { Start-Sleep 1 }
+            if (Test-Path $dir) { throw "folder left behind: $(Get-ChildItem $dir)" }
+          }
+
+          # Keeping the integration and deleting settings.
+          New-ItemProperty -Force 'HKCU:\Software\arc' -Name Theme -PropertyType DWord -Value 1 | Out-Null
+          Run "$dir\uninstall.exe" '--quiet', '--keep-integration', '--delete-settings'
+          Gone
+          if (-not (Test-Path "$classes\Arc.zip")) { throw 'integration should have been kept' }
+          if ((Get-ItemProperty 'HKCU:\Software\arc').Theme -ne $null) { throw 'settings not deleted' }
+
+          # The normal uninstall.
+          Run $setup '--quiet', '--dir', "`"$dir`""
+          Run "$dir\uninstall.exe" '--quiet', '--delete-settings'
+          Gone
+          foreach ($key in $clsid, "$classes\Arc.7z", "$classes\Arc.zip", "$classes\Applications\ARC.exe", "$uninstall\ARC", 'HKCU:\Software\arc') {
             if (Test-Path -LiteralPath $key) { throw "left behind: $key" }
           }
           $left = (Get-ItemProperty 'HKCU:\Software\RegisteredApplications' -ErrorAction SilentlyContinue).ARC

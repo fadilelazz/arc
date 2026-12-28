@@ -105,7 +105,17 @@ int wmain(int argc, wchar_t** argv) {
     Built two = build(factory, {work / L"a.txt", work / L"b.txt"});
     check("'&' is escaped in folder names", two.items.count(L"Compress to menu && test.7z") == 1);
 
-    for (Built* b : {&file, &zip, &two})
+    // The setup's menu options, on the current user's registry; removed again straight away.
+    auto option = [](const wchar_t* name, DWORD v) {
+        RegSetKeyValueW(HKEY_CURRENT_USER, arc::kMenuSettingsKey, name, REG_DWORD, &v, sizeof v);
+    };
+    option(L"Items", arc::kMenuAllItems & ~arc::kMenuExtractHere);
+    Built fewer = build(factory, {work / L"a.zip"});
+    check("a switched-off action is not offered",
+          !fewer.items.count(L"Extract Here") && fewer.items.count(L"Test archive"));
+    RegDeleteTreeW(HKEY_CURRENT_USER, arc::kMenuSettingsKey);
+
+    for (Built* b : {&file, &zip, &two, &fewer})
         if (b->menu) b->menu->Release();
     factory->Release();
     std::printf("%d failure(s)\n", failures);

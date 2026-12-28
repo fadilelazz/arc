@@ -14,6 +14,13 @@ namespace arc {
 inline constexpr const wchar_t* kShellClsid = L"{C4A7F2D9-61B3-4C8A-A0E5-93D2B7F41C68}";
 inline constexpr const wchar_t* kOldShellClsid = L"{8B0E5C1A-4B7E-4F43-9C58-2F6B1D0A7E21}";
 
+// The right-click actions that can be switched off one by one, and where that choice is stored.
+enum MenuItem : unsigned {
+    kMenuExtractHere = 1, kMenuExtractNamed = 2, kMenuExtractTo = 4, kMenuTest = 8,
+    kMenuCompress7z = 16, kMenuCompressZip = 32, kMenuAdd = 64, kMenuAllItems = 127
+};
+inline constexpr const wchar_t* kMenuSettingsKey = L"Software\\arc\\Menu";
+
 inline std::wstring lowerExtension(const std::filesystem::path& p) {
     std::wstring e = p.extension().wstring();
     for (auto& c : e) c = static_cast<wchar_t>(std::towlower(c));

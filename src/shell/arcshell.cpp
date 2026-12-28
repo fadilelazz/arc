@@ -18,7 +18,14 @@ LONG g_objects = 0;
 struct Command {
     std::wstring label;
     const wchar_t* arguments;
+    unsigned item; // arc::MenuItem
 };
+
+DWORD menuSetting(const wchar_t* name, DWORD fallback) {
+    DWORD v = 0, size = sizeof v;
+    return RegGetValueW(HKEY_CURRENT_USER, arc::kMenuSettingsKey, name, RRF_RT_REG_DWORD, nullptr, &v, &size) ==
+                   ERROR_SUCCESS ? v : fallback;
+}
 
 fs::path modulePath() {
     std::wstring s(MAX_PATH, L'\0');
@@ -142,27 +149,49 @@ public:
         try {
             if ((flags & CMF_DEFAULTONLY) || files_.empty()) return MAKE_HRESULT(SEVERITY_SUCCESS, 0, 0);
             build();
-            if (first + commands_.size() > last + 1ull) return MAKE_HRESULT(SEVERITY_SUCCESS, 0, 0);
-            HMENU sub = CreatePopupMenu();
-            if (!sub) return E_OUTOFMEMORY;
-            for (size_t i = 0; i < commands_.size(); ++i) {
-                if (commands_[i].arguments == kFirstCompress && i) AppendMenuW(sub, MF_SEPARATOR, 0, nullptr);
-                AppendMenuW(sub, MF_STRING, first + i, commands_[i].label.c_str());
+            const HRESULT added = MAKE_HRESULT(SEVERITY_SUCCESS, 0, static_cast<USHORT>(commands_.size()));
+            if (commands_.empty() || first + commands_.size() > last + 1ull)
+                return MAKE_HRESULT(SEVERITY_SUCCESS, 0, 0);
+
+            const bool grouped = menuSetting(L"Submenu", 1) != 0;
+            if (menuSetting(L"Icon", 1) != 0) {
+                if (!bitmap_) bitmap_ = menuIcon();
+            } else if (bitmap_) {
+                DeleteObject(bitmap_);
+                bitmap_ = nullptr;
             }
+            HMENU target = grouped ? CreatePopupMenu() : menu;
+            if (!target) return E_OUTOFMEMORY;
+            UINT at = grouped ? 0 : position;
+            for (size_t i = 0; i < commands_.size(); ++i) {
+                // A line between the extract and the compress actions.
+                if (i && commands_[i].item >= arc::kMenuCompress7z && commands_[i - 1].item < arc::kMenuCompress7z)
+                    InsertMenuW(target, at++, MF_BYPOSITION | MF_SEPARATOR, 0, nullptr);
+                MENUITEMINFOW entry{sizeof entry};
+                entry.fMask = MIIM_ID | MIIM_STRING;
+                entry.wID = first + static_cast<UINT>(i);
+                entry.dwTypeData = commands_[i].label.data();
+                if (!grouped && bitmap_) {
+                    entry.fMask |= MIIM_BITMAP;
+                    entry.hbmpItem = bitmap_;
+                }
+                InsertMenuItemW(target, at++, TRUE, &entry);
+            }
+            if (!grouped) return added;
+
             MENUITEMINFOW item{sizeof item};
             item.fMask = MIIM_SUBMENU | MIIM_STRING;
-            item.hSubMenu = sub;
+            item.hSubMenu = target;
             item.dwTypeData = const_cast<wchar_t*>(L"ARC");
-            if (!bitmap_) bitmap_ = menuIcon();
             if (bitmap_) {
                 item.fMask |= MIIM_BITMAP;
                 item.hbmpItem = bitmap_;
             }
             if (!InsertMenuItemW(menu, position, TRUE, &item)) {
-                DestroyMenu(sub);
+                DestroyMenu(target);
                 return E_FAIL;
             }
-            return MAKE_HRESULT(SEVERITY_SUCCESS, 0, static_cast<USHORT>(commands_.size()));
+            return added;
         } catch (...) { return E_FAIL; }
     }
 
@@ -193,8 +222,6 @@ public:
     STDMETHODIMP GetCommandString(UINT_PTR, UINT, UINT*, CHAR*, UINT) override { return E_NOTIMPL; }
 
 private:
-    static constexpr const wchar_t* kFirstCompress = L"--compress 7z";
-
     void build() {
         commands_.clear();
         std::error_code ec;
@@ -202,19 +229,24 @@ private:
             return arc::hasArchiveName(p) && !fs::is_directory(p, ec);
         });
         if (archives) {
-            commands_.push_back({L"Extract Here", L"--extract-here"});
+            commands_.push_back({L"Extract Here", L"--extract-here", arc::kMenuExtractHere});
             const std::wstring target = files_.size() == 1
                                             ? L"Extract to " + menuText(shortened(arc::archiveStem(files_[0]))) + L"\\"
                                             : std::wstring(L"Extract each to its own folder");
-            commands_.push_back({target, L"--extract-named"});
-            commands_.push_back({L"Extract files...", L"--extract-to"});
-            commands_.push_back({L"Test archive", L"--test"});
+            commands_.push_back({target, L"--extract-named", arc::kMenuExtractNamed});
+            commands_.push_back({L"Extract files...", L"--extract-to", arc::kMenuExtractTo});
+            commands_.push_back({L"Test archive", L"--test", arc::kMenuTest});
         }
         const std::wstring base =
             menuText(shortened(arc::newArchiveBase(files_, fs::is_directory(files_[0], ec))));
-        commands_.push_back({L"Compress to " + base + L".7z", kFirstCompress});
-        commands_.push_back({L"Compress to " + base + L".zip", L"--compress zip"});
-        commands_.push_back({L"Add to archive...", L"--add"});
+        commands_.push_back({L"Compress to " + base + L".7z", L"--compress 7z", arc::kMenuCompress7z});
+        commands_.push_back({L"Compress to " + base + L".zip", L"--compress zip", arc::kMenuCompressZip});
+        commands_.push_back({L"Add to archive...", L"--add", arc::kMenuAdd});
+
+        const DWORD enabled = menuSetting(L"Items", arc::kMenuAllItems);
+        commands_.erase(std::remove_if(commands_.begin(), commands_.end(),
+                                       [&](const Command& c) { return !(enabled & c.item); }),
+                        commands_.end());
     }
 
     LONG refs_ = 1;

@@ -177,7 +177,8 @@ struct Session {
     }
 };
 
-int integration(const std::vector<std::wstring>& args) {
+int integrate(const std::vector<std::wstring>& args) {
+    using namespace arc::integration;
     const bool unregister = args[0] == L"--unregister";
     std::wstring what;
     bool quiet = false;
@@ -213,7 +214,7 @@ bool runCommandLine(const std::vector<std::wstring>& args, int& exitCode) {
     if (args.empty()) return false;
     const std::wstring& verb = args[0];
     if (verb == L"--register" || verb == L"--unregister") {
-        exitCode = integration(args);
+        exitCode = integrate(args);
         return true;
     }
     static const wchar_t* kVerbs[] = {L"--add",        L"--compress", L"--extract-here", L"--extract-named",

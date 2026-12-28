@@ -4,12 +4,20 @@ A C++20 engine over `7z.dll` and `libzstd`, a Win32 window (`ARC.exe`), an Explo
 (`arcshell.dll`) and a command-line tool (`arc-cli.exe`). Free, no ads, no nags.
 
 ## Install
-Run `ARC-<version>-setup.exe` (from the `arc-setup` artifact of a GitHub Actions build). Choose the folder,
-tick the right-click menu and file types, and press Install. It installs for your account only, needs no
-administrator rights and **creates no shortcuts**: you use ARC by opening an archive or right-clicking.
-Settings is the button inside the window. The installer is not signed, so SmartScreen may warn: choose
-**More info > Run anyway**. Uninstall from Settings > Apps; it asks whether to keep your settings.
-Run the setup again to change the options.
+Run `ARC-<version>-setup.exe` (from the `arc-setup` artifact of a GitHub Actions build).
+
+1. **Install:** pick the folder (the default is inside your user folder) and press Install.
+2. **Configure integration:** tick file types, set up the right-click menu, press Finish.
+
+It installs for your account only, needs no administrator rights and **creates no shortcuts**: you use ARC
+by opening an archive or right-clicking. The setup is not signed, so SmartScreen may warn: choose
+**More info > Run anyway**.
+
+In Windows Settings > Apps > Installed apps, **Modify** reopens step 2 and **Uninstall** removes ARC.
+Running a newer setup updates in place and keeps your choices.
+
+For scripts: `ARC-<version>-setup.exe --quiet [--dir <folder>] [--types default|none|zip,7z] [--menu on|off]`
+and `uninstall.exe --quiet [--keep-integration] [--delete-settings]`.
 
 Without the installer, run `ARC.exe --register` in the folder where you keep it, and
 `ARC.exe --unregister` before you move or delete that folder.
@@ -28,6 +36,9 @@ cmake --build build --config Release --parallel
 Copy-Item "$env:ProgramFiles\7-Zip\7z.dll" build\Release\
 ```
 CMake downloads zstd 1.5.7 during the first configure.
+
+To also build the setup (into `build\installer-out`), add `-DARC_7Z_DIR="C:/Program Files/7-Zip"` to the
+first `cmake` command.
 
 ## Test
 ```powershell
@@ -88,10 +99,10 @@ Keep `7z.dll` next to it. Open with Ctrl+O, by dropping an archive on the window
 ## Explorer
 - **Right-click menu** (submenu **ARC**): Compress to `<name>.7z` / `.zip`, Add to archive..., and for
   archives Extract Here, Extract to `<name>\`, Extract files..., Test archive. Windows 11 shows it under
-  **Show more options** (or Shift+right-click).
+  **Show more options** (or Shift+right-click). The setup can ungroup it, hide the icon or hide single actions.
 - Compressing from the menu never overwrites: a second archive becomes `name (2).7z`.
-- **File types:** `.7z .zip .rar .tar .gz .tgz .bz2 .tbz2 .xz .txz .zst .tzst .iso .cab` (and `.001` if you
-  tick it). All of them show the same violet zipped-crate icon.
+- **File types:** `.7z .zip .rar .tar .gz .tgz .bz2 .tbz2 .xz .txz .zst .tzst .iso .cab .001` (`.iso` and `.001` only
+  if you tick them). All of them show the same violet zipped-crate icon.
 - Turn either on or off in **Settings > Explorer integration**.
 - Windows does not let a program make itself the default. If a type still opens elsewhere (usual for
   `.zip`, or if you once chose another app), pick ARC in Settings > Apps > Default apps. The ARC icon

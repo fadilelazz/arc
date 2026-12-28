@@ -1,0 +1,6 @@
+// The violet zipper box. MinGW also takes the manifest from here; MSVC merges it itself.
+1 ICON "../../assets/arc.ico"
+#ifdef __MINGW32__
+#include <winuser.h>
+1 RT_MANIFEST "setup.manifest"
+#endif

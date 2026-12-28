@@ -85,6 +85,7 @@ if(WIN32)
     src/ui/bars.cpp
     src/ui/commands.cpp
     src/ui/register.cpp
+    src/common/integration.cpp
     src/ui/dialog.cpp
     src/ui/dialogs.cpp
     src/ui/pickers.cpp
@@ -113,17 +114,84 @@ if(WIN32)
   # Explorer context menu handler, and the harness that exercises it in CI.
   add_library(arcshell SHARED src/shell/arcshell.cpp src/shell/arcshell.def src/shell/icon.rc)
   target_compile_definitions(arcshell PRIVATE UNICODE _UNICODE NOMINMAX _WIN32_WINNT=0x0A00)
-  target_link_libraries(arcshell PRIVATE gdi32 ole32 shell32 user32 uuid)
+  target_link_libraries(arcshell PRIVATE advapi32 gdi32 ole32 shell32 user32 uuid)
   arc_version(arcshell arcshell.dll "ARC" VFT_DLL)
   add_executable(shell_test tests/shell_test.cpp)
   target_compile_definitions(shell_test PRIVATE UNICODE _UNICODE NOMINMAX _WIN32_WINNT=0x0A00)
-  target_link_libraries(shell_test PRIVATE ole32 shell32 user32 uuid)
+  target_link_libraries(shell_test PRIVATE advapi32 ole32 shell32 user32 uuid)
   if(MINGW)
     set_target_properties(arcshell PROPERTIES PREFIX "")
     target_link_options(arcshell PRIVATE -static)
     target_link_options(shell_test PRIVATE -municode -static)
   else()
     target_compile_options(arcshell PRIVATE /W4 /utf-8 /permissive-)
+  endif()
+endif()
+
+if(WIN32)
+  # Setup and uninstaller are one program; the setup also carries the files to install.
+  set(ARC_7Z_DIR "" CACHE PATH "Folder with the x64 7z.dll to ship; the setup is only built when set")
+  function(arc_setup_program target filename description)
+    add_executable(${target} WIN32
+      src/setup/setup.cpp
+      src/setup/engine.cpp
+      src/setup/setup.rc
+      src/common/integration.cpp
+      src/ui/pickers.cpp
+      src/ui/theme.cpp)
+    arc_version(${target} "${filename}" "${description}" VFT_APP)
+    target_link_libraries(${target} PRIVATE arccore libzstd_static advapi32 comctl32 d2d1 dwmapi dwrite gdi32 gdiplus
+      ole32 shell32 user32 uuid uxtheme)
+    target_include_directories(${target} SYSTEM PRIVATE "${zstd_SOURCE_DIR}/lib")
+    target_compile_definitions(${target} PRIVATE _WIN32_WINNT=0x0A00 WINVER=0x0A00
+      ARC_VERSION_W=L"${PROJECT_VERSION}")
+    if(MSVC)
+      target_sources(${target} PRIVATE src/setup/setup.manifest)
+      target_compile_options(${target} PRIVATE /W4 /utf-8 /permissive-)
+      # The manifest states the execution level itself. DLLs are only loaded from System32.
+      target_link_options(${target} PRIVATE /MANIFESTUAC:NO /DEPENDENTLOADFLAG:0x800)
+    else()
+      target_link_options(${target} PRIVATE -municode -static)
+    endif()
+  endfunction()
+
+  arc_setup_program(arc-uninstall uninstall.exe "Uninstall ARC")
+  set_target_properties(arc-uninstall PROPERTIES OUTPUT_NAME uninstall)
+
+  if(ARC_7Z_DIR)
+    add_executable(arc-pack src/setup/pack.cpp)
+    target_include_directories(arc-pack SYSTEM PRIVATE "${zstd_SOURCE_DIR}/lib")
+    target_link_libraries(arc-pack PRIVATE libzstd_static)
+    if(MINGW)
+      target_link_options(arc-pack PRIVATE -static)
+    endif()
+
+    set(payload "${CMAKE_BINARY_DIR}/payload/payload.bin")
+    set(files
+      "ARC.exe=$<TARGET_FILE:arc-gui>"
+      "arc-cli.exe=$<TARGET_FILE:arc>"
+      "arcshell.dll=$<TARGET_FILE:arcshell>"
+      "uninstall.exe=$<TARGET_FILE:arc-uninstall>"
+      "README.md=${CMAKE_SOURCE_DIR}/README.md"
+      "7z.dll=${ARC_7Z_DIR}/7z.dll")
+    set(extra "${ARC_7Z_DIR}/7z.dll" "${CMAKE_SOURCE_DIR}/README.md")
+    if(EXISTS "${ARC_7Z_DIR}/7-Zip-License.txt")
+      list(APPEND files "7-Zip-License.txt=${ARC_7Z_DIR}/7-Zip-License.txt")
+      list(APPEND extra "${ARC_7Z_DIR}/7-Zip-License.txt")
+    endif()
+    file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/payload")
+    add_custom_command(OUTPUT "${payload}"
+      COMMAND arc-pack "${payload}" ${files}
+      DEPENDS arc-pack arc-gui arc arcshell arc-uninstall ${extra}
+      VERBATIM)
+    file(WRITE "${CMAKE_BINARY_DIR}/payload/payload.rc.in" "PAYLOAD RCDATA \"@payload@\"\n")
+    configure_file("${CMAKE_BINARY_DIR}/payload/payload.rc.in" "${CMAKE_BINARY_DIR}/payload/payload.rc" @ONLY)
+    set_source_files_properties("${CMAKE_BINARY_DIR}/payload/payload.rc" PROPERTIES OBJECT_DEPENDS "${payload}")
+
+    arc_setup_program(arc-setup ARC-${PROJECT_VERSION}-setup.exe "ARC Setup")
+    target_sources(arc-setup PRIVATE "${CMAKE_BINARY_DIR}/payload/payload.rc" "${payload}")
+    set_target_properties(arc-setup PROPERTIES OUTPUT_NAME ARC-${PROJECT_VERSION}-setup
+      RUNTIME_OUTPUT_DIRECTORY "$<1:${CMAKE_BINARY_DIR}/installer-out>")
   endif()
 endif()
 
