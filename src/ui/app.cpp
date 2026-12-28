@@ -3,6 +3,8 @@
 #include "commands.h"
 #include "dialogs.h"
 #include "register.h"
+#include "update.h"
+#include "../common/integration.h"
 #include "../common/shellnames.h"
 #include "dragdrop.h"
 #include "model.h"
@@ -25,10 +27,13 @@ namespace {
 
 enum Command {
     cmdAdd = 1, cmdExtract, cmdTest, cmdView, cmdDelete, cmdFind, cmdInfo, cmdSettings, cmdScan,
-    cmdOpen = 100, cmdClose, cmdThemeSystem, cmdThemeLight, cmdThemeDark, cmdLowPriority, cmdIntegration, cmdRename
+    cmdOpen = 100, cmdClose, cmdThemeSystem, cmdThemeLight, cmdThemeDark, cmdLowPriority, cmdIntegration, cmdRename,
+    cmdCheckUpdates, cmdAutoUpdates
 };
 constexpr int kSearchId = 50;
 constexpr UINT kDropped = WM_APP + 10, kActivate = WM_APP + 11, kUnlockDrag = WM_APP + 12;
+constexpr UINT kUpdateResult = WM_APP + 13;
+constexpr UINT_PTR kUpdateTimer = 77;
 constexpr UINT_PTR kSearchTimer = 1, kStatusTimer = 2;
 const wchar_t* kRegKey = L"Software\\arc";
 
@@ -64,6 +69,7 @@ public:
     bool handleKey(const MSG& m);
     void open(const fs::path& file, std::optional<std::wstring> password = std::nullopt);
     int selfTest(const fs::path& archive, const fs::path& screenshot, bool dark);
+    void checkForUpdates(bool manual) { update::check(hwnd_, kUpdateResult, manual); }
 
 private:
     static LRESULT CALLBACK proc(HWND, UINT, WPARAM, LPARAM);
@@ -106,6 +112,7 @@ private:
     void unlockForDrag();
     void showInfo();
     void showSettings();
+    void showUpdate();
     void beginDrag();
     void dropped(std::vector<fs::path> paths);
 
@@ -130,6 +137,7 @@ private:
     std::map<std::wstring, TypeInfo> types_;
     std::vector<fs::path> temps_;
     std::vector<fs::path> pendingDrop_;
+    std::unique_ptr<update::Result> update_; // waiting to be shown
 };
 
 // ---- Window setup -----------------------------------------------------------
@@ -872,11 +880,30 @@ void App::showSettings() {
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING | (runner_.lowPriority ? MF_CHECKED : 0), cmdLowPriority, L"Work at low priority");
     AppendMenuW(menu, MF_STRING, cmdIntegration, L"Explorer integration...");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, cmdCheckUpdates, L"Check for updates");
+    AppendMenuW(menu, MF_STRING | (integration::autoUpdateCheck() ? MF_CHECKED : 0), cmdAutoUpdates,
+                L"Check for updates automatically");
     POINT p;
     GetCursorPos(&p);
     const int id = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, hwnd_, nullptr);
     DestroyMenu(menu);
     if (id) command(id);
+}
+
+// Never interrupts: while something else is going on, it waits.
+void App::showUpdate() {
+    KillTimer(hwnd_, kUpdateTimer);
+    if (!update_) return;
+    if (runner_.busy() || dragging_ || !IsWindowEnabled(hwnd_) || GetCapture()) {
+        SetTimer(hwnd_, kUpdateTimer, 3000, nullptr);
+        return;
+    }
+    const auto result = std::move(update_);
+    guard([&] {
+        if (!result->found) choose(hwnd_, L"Check for updates", result->message, {L"OK"});
+        else if (update::offer(hwnd_, *result->found)) PostMessageW(hwnd_, WM_CLOSE, 0, 0); // the setup is running
+    });
 }
 
 // Windows' drag loop owns the mouse, so nothing clickable may appear inside it. A password is asked
@@ -958,6 +985,8 @@ void App::command(int id) {
             case cmdDelete: deleteSelected(); break;
             case cmdRename: renameSelected(); break;
             case cmdIntegration: showIntegrationDialog(hwnd_); break;
+            case cmdCheckUpdates: checkForUpdates(true); break;
+            case cmdAutoUpdates: integration::setAutoUpdateCheck(!integration::autoUpdateCheck()); break;
             case cmdFind: SetFocus(search_); SendMessageW(search_, EM_SETSEL, 0, -1); break;
             case cmdInfo: showInfo(); break;
             case cmdSettings: showSettings(); break;
@@ -1033,6 +1062,7 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
             KillTimer(hwnd_, wp);
             if (wp == kSearchTimer) refill();
             if (wp == kStatusTimer) updateStatus();
+            if (wp == kUpdateTimer) showUpdate();
             return 0;
         case WM_NOTIFY: {
             auto* hdr = reinterpret_cast<NMHDR*>(lp);
@@ -1063,6 +1093,13 @@ LRESULT App::message(UINT msg, WPARAM wp, LPARAM lp) {
                                                          static_cast<int>(columnDpi_)));
             columnDpi_ = dpi;
             layout();
+            return 0;
+        }
+        case kUpdateResult: {
+            std::unique_ptr<update::Result> r(reinterpret_cast<update::Result*>(lp));
+            // A check the person asked for matters more than the automatic one.
+            if (!update_ || r->manual) update_ = std::move(r);
+            showUpdate();
             return 0;
         }
         case WM_CLOSE:
@@ -1142,6 +1179,7 @@ int App::selfTest(const fs::path& archive, const fs::path& screenshot, bool dark
                {{{L"readme.txt", L"OK", L"1 KB", std::wstring(64, L'a')}},
                 {{L"src\\main.cpp", L"OK", L"4 KB", std::wstring(64, L'b')}}});
     Dialog::testShot.clear();
+    if (!update::screenshot(hwnd_, folder / mode)) return 6;
     return 0;
 }
 } // namespace
@@ -1187,6 +1225,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int show) {
                 DestroyWindow(app.window());
             } else {
                 if (!args.empty()) app.open(args[0]);
+                app.checkForUpdates(false);
                 MSG m;
                 while (GetMessageW(&m, nullptr, 0, 0) > 0) {
                     if (app.handleKey(m)) continue;

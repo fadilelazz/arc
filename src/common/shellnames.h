@@ -19,6 +19,7 @@ enum MenuItem : unsigned {
     kMenuExtractHere = 1, kMenuExtractNamed = 2, kMenuExtractTo = 4, kMenuTest = 8,
     kMenuCompress7z = 16, kMenuCompressZip = 32, kMenuAdd = 64, kMenuAllItems = 127
 };
+inline constexpr const wchar_t* kUpdateSettingsKey = L"Software\\arc\\Update";
 inline constexpr const wchar_t* kMenuSettingsKey = L"Software\\arc\\Menu";
 
 inline std::wstring lowerExtension(const std::filesystem::path& p) {

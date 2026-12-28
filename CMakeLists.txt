@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(arc VERSION 0.5.0 LANGUAGES C CXX)
+project(arc VERSION 0.6.0 LANGUAGES C CXX)
 if(WIN32)
   enable_language(RC)
 endif()
@@ -72,6 +72,11 @@ else()
 endif()
 
 # Folder model: no Win32, so it is tested everywhere.
+add_executable(release_test tests/release_test.cpp src/common/release.cpp)
+if(MINGW)
+  target_link_options(release_test PRIVATE -static)
+endif()
+
 add_executable(model_test tests/model_test.cpp src/ui/model.cpp)
 target_link_libraries(model_test PRIVATE arccore)
 if(MINGW)
@@ -85,6 +90,9 @@ if(WIN32)
     src/ui/bars.cpp
     src/ui/commands.cpp
     src/ui/register.cpp
+    src/ui/fluent.cpp
+    src/ui/update.cpp
+    src/common/release.cpp
     src/common/integration.cpp
     src/ui/dialog.cpp
     src/ui/dialogs.cpp
@@ -97,7 +105,13 @@ if(WIN32)
     src/ui/theme.cpp)
   set_target_properties(arc-gui PROPERTIES OUTPUT_NAME ARC)
   arc_version(arc-gui ARC.exe "ARC" VFT_APP)
-  target_link_libraries(arc-gui PRIVATE arccore advapi32 comctl32 d2d1 dwmapi dwrite gdi32 ole32 oleaut32
+  # Where the update check looks. CI passes its own repository, so forks check their own releases.
+  set(ARC_GITHUB_REPO "" CACHE STRING "GitHub owner/name for update checks; empty switches them off")
+  if(ARC_GITHUB_REPO AND NOT ARC_GITHUB_REPO MATCHES "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+    message(FATAL_ERROR "ARC_GITHUB_REPO must look like owner/name")
+  endif()
+  target_compile_definitions(arc-gui PRIVATE ARC_GITHUB_REPO="${ARC_GITHUB_REPO}" ARC_VERSION="${PROJECT_VERSION}")
+  target_link_libraries(arc-gui PRIVATE arccore advapi32 comctl32 d2d1 dwmapi dwrite gdi32 gdiplus winhttp ole32 oleaut32
     shell32 shlwapi user32 uuid uxtheme)
   target_compile_definitions(arc-gui PRIVATE _WIN32_WINNT=0x0A00 WINVER=0x0A00
     ARC_VERSION_W=L"${PROJECT_VERSION}")
@@ -135,6 +149,7 @@ if(WIN32)
     add_executable(${target} WIN32
       src/setup/setup.cpp
       src/setup/engine.cpp
+      src/ui/fluent.cpp
       src/setup/setup.rc
       src/common/integration.cpp
       src/ui/pickers.cpp
@@ -173,8 +188,11 @@ if(WIN32)
       "arcshell.dll=$<TARGET_FILE:arcshell>"
       "uninstall.exe=$<TARGET_FILE:arc-uninstall>"
       "README.md=${CMAKE_SOURCE_DIR}/README.md"
+      "License.txt=${CMAKE_SOURCE_DIR}/LICENSE"
+      "THIRD-PARTY-NOTICES.txt=${CMAKE_SOURCE_DIR}/THIRD-PARTY-NOTICES.md"
       "7z.dll=${ARC_7Z_DIR}/7z.dll")
-    set(extra "${ARC_7Z_DIR}/7z.dll" "${CMAKE_SOURCE_DIR}/README.md")
+    set(extra "${ARC_7Z_DIR}/7z.dll" "${CMAKE_SOURCE_DIR}/README.md" "${CMAKE_SOURCE_DIR}/LICENSE"
+      "${CMAKE_SOURCE_DIR}/THIRD-PARTY-NOTICES.md")
     if(EXISTS "${ARC_7Z_DIR}/7-Zip-License.txt")
       list(APPEND files "7-Zip-License.txt=${ARC_7Z_DIR}/7-Zip-License.txt")
       list(APPEND extra "${ARC_7Z_DIR}/7-Zip-License.txt")

@@ -18,6 +18,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check that a release tag matches the version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $version = [regex]::Match((Get-Content CMakeLists.txt -Raw), 'project\(arc VERSION ([0-9.]+)').Groups[1].Value
+          if ($env:GITHUB_REF_NAME -cne "v$version") { throw "tag $env:GITHUB_REF_NAME does not match version $version" }
+
       - name: Fetch 7-Zip source (interface headers)
         run: git clone --depth 1 --branch $env:SEVENZIP_VERSION https://github.com/ip7z/7zip.git third_party/7zip
 
@@ -41,7 +48,7 @@ jobs:
 
       - name: Configure
         shell: pwsh
-        run: cmake -S . -B build -A x64 "-DARC_7Z_DIR=$($PWD.Path.Replace('\','/'))/dist"
+        run: cmake -S . -B build -A x64 "-DARC_7Z_DIR=$($PWD.Path.Replace('\','/'))/dist" "-DARC_GITHUB_REPO=$env:GITHUB_REPOSITORY"
 
       - name: Build (Release)
         run: cmake --build build --config Release --parallel
@@ -67,6 +74,20 @@ jobs:
 
       - name: List model tests
         run: build\Release\model_test.exe
+
+      - name: Update check tests
+        run: build\Release\release_test.exe
+
+      - name: Version information
+        shell: pwsh
+        run: |
+          $files = 'dist\ARC.exe', 'dist\arc-cli.exe', 'dist\arcshell.dll', 'build\Release\uninstall.exe',
+                   (Get-ChildItem build\installer-out\*.exe)[0].FullName
+          $version = [regex]::Match((Get-Content CMakeLists.txt -Raw), 'project\(arc VERSION ([0-9.]+)').Groups[1].Value
+          foreach ($f in $files) {
+            $v = (Get-Item $f).VersionInfo
+            if ($v.ProductName -cne 'ARC' -or $v.ProductVersion -ne $version) { throw "$f : $($v.ProductName) $($v.ProductVersion)" }
+          }
 
       - name: GUI launch test (light and dark screenshots)
         shell: pwsh
@@ -216,3 +237,48 @@ jobs:
           name: screenshots
           path: shots/*.png # main window and every dialog, light and dark
           if-no-files-found: ignore
+
+  # Only for tags such as v0.6.0, and only after the build and every test above passed.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: windows-x64
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: arc-setup
+          path: release
+      - uses: actions/download-artifact@v4
+        with:
+          name: arc-windows-x64
+          path: files
+      - name: Checksums and release notes
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          cp files/ARC.exe release/
+          (cd release && sha256sum "ARC-$version-setup.exe" ARC.exe > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          # This version's part of the changelog. ARC's update dialog shows the text above the "---".
+          awk -v v="$version" '$0 == "## " v {on=1; next} /^## / {on=0} on' CHANGELOG.md > notes.md
+          test -s notes.md || { echo "CHANGELOG.md has no section for $version"; exit 1; }
+          cat >> notes.md <<EOF
+
+          ---
+          **Install:** download \`ARC-$version-setup.exe\`. \`ARC.exe\` alone needs 7-Zip's x64 \`7z.dll\` next to it.
+
+          **These files are not code signed yet**, so SmartScreen may warn. Check them against \`SHA256SUMS.txt\`
+          (\`Get-FileHash <file>\` in PowerShell) before you run them.
+
+          Built by GitHub Actions from commit $GITHUB_SHA.
+          EOF
+      - name: Publish the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --latest --title "ARC $version" --notes-file notes.md \
+            "release/ARC-$version-setup.exe" release/ARC.exe release/SHA256SUMS.txt

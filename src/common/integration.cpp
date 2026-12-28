@@ -216,10 +216,21 @@ void setMenuOptions(const MenuOptions& o) {
     write(L"Items", o.items);
 }
 
+bool autoUpdateCheck() {
+    DWORD v = 1, size = sizeof v;
+    RegGetValueW(HKEY_CURRENT_USER, kUpdateSettingsKey, L"Automatic", RRF_RT_REG_DWORD, nullptr, &v, &size);
+    return v != 0;
+}
+void setAutoUpdateCheck(bool on) {
+    const DWORD v = on;
+    RegSetKeyValueW(HKEY_CURRENT_USER, kUpdateSettingsKey, L"Automatic", REG_DWORD, &v, sizeof v);
+}
+
 void deleteSettings() {
     // Only preferences: "Previous" and "Capabilities" belong to the integration.
     for (const wchar_t* name : {L"Theme", L"LowPriority"}) removeValue(L"Software\\arc", name);
     removeTree(kMenuSettingsKey);
+    removeTree(kUpdateSettingsKey);
     removeIfEmpty(L"Software\\arc");
 }
 

@@ -1,34 +1,95 @@
 # ARC
 
-A C++20 engine over `7z.dll` and `libzstd`, a Win32 window (`ARC.exe`), an Explorer context menu
-(`arcshell.dll`) and a command-line tool (`arc-cli.exe`). Free, no ads, no nags.
+A fast, free, open-source archive manager for Windows 10 and 11 (x64), written in C++20 on plain Win32.
+It is very small, and it stays out of your way: **no ads, no evaluation popups, no Desktop or Start Menu
+shortcuts**, no background service.
 
-## Install
-Run `ARC-<version>-setup.exe` (from the `arc-setup` artifact of a GitHub Actions build).
+**[Download the latest release](../../releases/latest)**
 
-1. **Install:** pick the folder (the default is inside your user folder) and press Install.
+## Features
+- Browse, search, extract, test, rename and delete inside archives.
+- Right-click menu in Explorer, with the actions you choose.
+- Drag and drop in both directions.
+- Split archives, compression levels, threads and low-priority mode.
+- Light and dark theme that follows Windows.
+- A command-line tool, `arc-cli.exe`.
+
+## Formats
+
+| Format | Create | Extract |
+|---|:-:|:-:|
+| 7z, ZIP | yes | yes |
+| TAR, `.tar.gz`, `.tar.xz`, `.tar.zst` | yes | yes |
+| GZ, XZ, ZST | yes | yes |
+| BZ2, `.tar.bz2` | no | yes |
+| RAR (RAR4 and RAR5) | no | yes |
+| ISO, CAB, `.001` split sets | no | yes |
+
+## Security
+- **AES-256** passwords for 7z and ZIP, with **encrypted file names** in 7z.
+- **Safe extraction:** links inside archives are not created, paths that try to leave the destination are
+  refused, and a wrong password or damaged data never overwrites an existing file.
+- **Scan with Microsoft Defender:** ARC extracts to a temporary folder and asks Defender to check it. A clean
+  result is Defender's opinion, not a guarantee.
+- **Built in the open:** releases are compiled from tagged source by [GitHub Actions](.github/workflows/build.yml).
+
+## Download and install
+Get `ARC-<version>-setup.exe` from **[GitHub Releases](../../releases)**. That is the only official download.
+
+1. **Install:** pick the folder (the default is inside your user folder), choose whether ARC may check for
+   updates, and press Install.
 2. **Configure integration:** tick file types, set up the right-click menu, press Finish.
 
-It installs for your account only, needs no administrator rights and **creates no shortcuts**: you use ARC
-by opening an archive or right-clicking. The setup is not signed, so SmartScreen may warn: choose
-**More info > Run anyway**.
-
-In Windows Settings > Apps > Installed apps, **Modify** reopens step 2 and **Uninstall** removes ARC.
-Running a newer setup updates in place and keeps your choices.
+It installs for your account only and needs no administrator rights. **Modify** and **Uninstall** are in
+Windows Settings > Apps > Installed apps. Running a newer setup updates in place and keeps your choices.
 
 For scripts: `ARC-<version>-setup.exe --quiet [--dir <folder>] [--types default|none|zip,7z] [--menu on|off]`
 and `uninstall.exe --quiet [--keep-integration] [--delete-settings]`.
 
-Without the installer, run `ARC.exe --register` in the folder where you keep it, and
-`ARC.exe --unregister` before you move or delete that folder.
+The release also has `ARC.exe` on its own. It needs the x64 `7z.dll` from 7-Zip 26.05 or later next to it.
 
-## Requirements (Windows 10/11 x64)
+### The builds are not signed yet
+Windows SmartScreen may say "Windows protected your PC". Verify the file first, then choose
+**More info > Run anyway**.
+
+### Verify your download
+Download `SHA256SUMS.txt` from the same release, then in PowerShell:
+
+```powershell
+Get-FileHash .\ARC-0.6.0-setup.exe -Algorithm SHA256
+Get-Content .\SHA256SUMS.txt
+```
+
+The two hashes must match (letter case does not matter). This shows that the file arrived intact and is the one
+the release lists; it is not a signature.
+
+## Code signing policy
+Releases are **currently unsigned**. The project intends to apply to the SignPath Foundation. If accepted,
+this section will read: "Free code signing provided by SignPath.io, certificate by SignPath Foundation."
+
+- Committers, reviewers and release approvers: the repository owner
+  ([contributors](../../graphs/contributors)).
+- Changes from anyone else are reviewed before they are merged.
+- Privacy: ARC contacts GitHub only for the update check described in the [privacy policy](PRIVACY.md), which
+  you can switch off.
+
+## Credits and licenses
+ARC's own code is [MIT licensed](LICENSE). It builds on:
+
+- **[7-Zip](https://www.7-zip.org)** by Igor Pavlov (`7z.dll`): LGPL and BSD, with the **unRAR restriction**:
+  its RAR code may not be used to create a RAR compatible archiver. ARC reads RAR and never creates it.
+- **[Zstandard](https://github.com/facebook/zstd)** (`libzstd`): BSD license.
+
+Details in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). Security reports: [SECURITY.md](SECURITY.md).
+
+## Build from source
+Requirements:
 - Visual Studio Community 2022 or later, workload **Desktop development with C++** (includes CMake)
 - Git
 - 7-Zip x64, version 26.05 or later (for `7z.dll`)
 - Python 3, only for the tests
 
-## Build (Developer PowerShell for VS, in this folder)
+In **Developer PowerShell for VS**, in the repository folder:
 ```powershell
 git clone --depth 1 --branch 26.06 https://github.com/ip7z/7zip.git third_party/7zip
 cmake -S . -B build -A x64
@@ -38,14 +99,15 @@ Copy-Item "$env:ProgramFiles\7-Zip\7z.dll" build\Release\
 CMake downloads zstd 1.5.7 during the first configure.
 
 To also build the setup (into `build\installer-out`), add `-DARC_7Z_DIR="C:/Program Files/7-Zip"` to the
-first `cmake` command.
+first `cmake` command (it needs `7-Zip-License.txt` next to `7z.dll` to include that license, as the release
+build does). Add `-DARC_GITHUB_REPO=owner/name` to switch on the update check; local builds have none.
 
-## Test
+### Test
 ```powershell
 py tests\smoke.py build\Release\arc-cli.exe build\Release\7z.dll
 ```
 
-## Use
+### Command line
 ```powershell
 cd build\Release
 .\arc-cli a out.7z C:\data -p --encrypt-names          # AES-256, asks for the password twice

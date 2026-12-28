@@ -1,2 +1,38 @@
+# Build output
 build/
+build-*/
+out/
+dist/
+installer-out/
+*.exe
+*.dll
+*.obj
+*.pdb
+*.ilk
+*.lib
+*.exp
+*.res
+*.msi
+
+# Fetched by the build instructions
 third_party/
+
+# Test and temporary files
+shots/
+sample/
+notes.md
+SHA256SUMS.txt
+*.log
+*.tmp
+__pycache__/
+*.pyc
+
+# Editors
+.vs/
+.vscode/
+CMakeUserPresets.json
+*.user
+*.suo
+.DS_Store
+Thumbs.db
+desktop.ini

@@ -3,6 +3,7 @@
 //   uninstall.exe       [--modify] [--quiet] [--keep-integration] [--delete-settings]
 //   either             --shots <folder>     pictures of every page, light and dark (CI)
 #include "engine.h"
+#include "../ui/fluent.h"
 #include "../common/shellnames.h"
 #include "../ui/dialogs.h"
 
@@ -30,431 +31,10 @@ namespace {
 using namespace arc;
 using namespace arc::setup;
 using namespace arc::ui;
+using namespace arc::ui::fluent;
 namespace integration = arc::integration;
 
-constexpr int kWidth = 560, kFooter = 64;
 constexpr UINT kProgress = WM_APP + 1, kFinished = WM_APP + 2;
-
-// ---- Look --------------------------------------------------------------------
-struct Colors {
-    COLORREF window, footer, card, line, text, subtle, accent, accentHot, accentDown, onAccent, hover;
-};
-
-Colors colors() {
-    const Palette& p = palette(); // decides light or dark, and handles high contrast
-    HIGHCONTRASTW hc{sizeof hc, 0, nullptr};
-    if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof hc, &hc, 0) && (hc.dwFlags & HCF_HIGHCONTRASTON))
-        return {p.window, p.window, p.window, p.text, p.text, p.text, p.accent, p.accent, p.accent,
-                GetSysColor(COLOR_HIGHLIGHTTEXT), p.window};
-    if (p.dark)
-        return {RGB(31, 30, 35), RGB(24, 23, 28), RGB(41, 40, 47), RGB(60, 58, 69), RGB(243, 242, 247),
-                RGB(170, 167, 183), RGB(167, 139, 250), RGB(185, 162, 251), RGB(149, 117, 240), RGB(27, 11, 58),
-                RGB(52, 50, 60)};
-    return {RGB(255, 255, 255), RGB(243, 242, 247), RGB(249, 248, 252), RGB(227, 224, 236), RGB(27, 26, 32),
-            RGB(95, 91, 107), RGB(109, 40, 217), RGB(124, 58, 237), RGB(91, 33, 182), RGB(255, 255, 255),
-            RGB(237, 235, 244)};
-}
-
-Gdiplus::Color gp(COLORREF c) { return {255, GetRValue(c), GetGValue(c), GetBValue(c)}; }
-
-void roundRect(HDC dc, const RECT& r, int radius, COLORREF fill, COLORREF edge) {
-    Gdiplus::Graphics g(dc);
-    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-    const float x = r.left + 0.5f, y = r.top + 0.5f, w = static_cast<float>(r.right - r.left - 1),
-                h = static_cast<float>(r.bottom - r.top - 1), d = min(2.0f * radius, min(w, h));
-    Gdiplus::GraphicsPath path;
-    path.AddArc(x, y, d, d, 180, 90);
-    path.AddArc(x + w - d, y, d, d, 270, 90);
-    path.AddArc(x + w - d, y + h - d, d, d, 0, 90);
-    path.AddArc(x, y + h - d, d, d, 90, 90);
-    path.CloseFigure();
-    Gdiplus::SolidBrush brush(gp(fill));
-    g.FillPath(&brush, &path);
-    Gdiplus::Pen pen(gp(edge));
-    g.DrawPath(&pen, &path);
-}
-
-void solid(HDC dc, const RECT& r, COLORREF c) {
-    SetDCBrushColor(dc, c);
-    FillRect(dc, &r, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
-}
-
-const wchar_t* fontFace() {
-    // Windows 11's UI face, with Windows 10's as the fallback.
-    static const wchar_t* face = [] {
-        LOGFONTW want{};
-        want.lfCharSet = DEFAULT_CHARSET;
-        lstrcpyW(want.lfFaceName, L"Segoe UI Variable Text");
-        bool found = false;
-        HDC dc = GetDC(nullptr);
-        EnumFontFamiliesExW(dc, &want, [](const LOGFONTW*, const TEXTMETRICW*, DWORD, LPARAM out) {
-            *reinterpret_cast<bool*>(out) = true;
-            return 0;
-        }, reinterpret_cast<LPARAM>(&found), 0);
-        ReleaseDC(nullptr, dc);
-        return found ? L"Segoe UI Variable Text" : L"Segoe UI";
-    }();
-    return face;
-}
-
-// ---- A themed window ---------------------------------------------------------
-enum class Kind { Primary, Secondary, Link, Check, Switch };
-enum class Back { Window, Card, Footer };
-enum Font { Body, Bold, Title, Hero, FontCount };
-
-class Window {
-public:
-    HWND hwnd = nullptr;
-
-    Window(HWND owner, const wchar_t* title, int height) : owner_(owner), height_(height) {
-        WNDCLASSW wc{};
-        wc.lpfnWndProc = proc;
-        wc.hInstance = GetModuleHandleW(nullptr);
-        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-        wc.hIcon = LoadIconW(wc.hInstance, MAKEINTRESOURCEW(1));
-        wc.lpszClassName = L"ArcSetup";
-        RegisterClassW(&wc);
-        dpi_ = owner ? GetDpiForWindow(owner) : GetDpiForSystem();
-        CreateWindowExW(0, wc.lpszClassName, title, kStyle, CW_USEDEFAULT, CW_USEDEFAULT, 100, 100, owner, nullptr,
-                        wc.hInstance, this);
-        dpi_ = GetDpiForWindow(hwnd);
-        makeFonts();
-        resize(height, true);
-        theme();
-    }
-    virtual ~Window() {
-        if (hwnd) DestroyWindow(hwnd);
-        for (auto f : fonts_) DeleteObject(f);
-        if (brush_) DeleteObject(brush_);
-    }
-
-    int px(int v) const { return MulDiv(v, static_cast<int>(dpi_), 96); }
-    RECT box(int x, int y, int w, int h) const { return {px(x), px(y), px(x + w), px(y + h)}; }
-
-    HWND add(Kind kind, int id, const std::wstring& label, int x, int y, int w, int h, Back back = Back::Window) {
-        DWORD style = WS_CHILD | WS_VISIBLE | WS_TABSTOP;
-        if (kind == Kind::Check || kind == Kind::Switch) style |= BS_AUTOCHECKBOX;
-        else style |= kind == Kind::Primary ? BS_DEFPUSHBUTTON : BS_PUSHBUTTON;
-        HWND c = CreateWindowExW(0, L"BUTTON", label.c_str(), style, 0, 0, 0, 0, hwnd,
-                                 reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), GetModuleHandleW(nullptr), nullptr);
-        controls_[id] = {kind, back, {x, y, x + w, y + h}};
-        if (kind == Kind::Primary) primary_ = id;
-        place(id);
-        return c;
-    }
-    HWND addEdit(int id, const std::wstring& text, int x, int y, int w, int h) {
-        HWND c = CreateWindowExW(0, L"EDIT", text.c_str(), WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, 0, 0, 0,
-                                 0, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), GetModuleHandleW(nullptr),
-                                 nullptr);
-        controls_[id] = {Kind::Secondary, Back::Card, {x, y, x + w, y + h}};
-        applyControlTheme(c, L"DarkMode_CFD");
-        place(id);
-        return c;
-    }
-    void clearControls() {
-        for (auto& [id, c] : controls_) DestroyWindow(GetDlgItem(hwnd, id));
-        controls_.clear();
-    }
-    void place(int id) {
-        const RECT& r = controls_[id].at;
-        HWND c = GetDlgItem(hwnd, id);
-        SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(fonts_[Body]), TRUE);
-        MoveWindow(c, px(r.left), px(r.top), px(r.right - r.left), px(r.bottom - r.top), TRUE);
-    }
-
-    bool checked(int id) const { return IsDlgButtonChecked(hwnd, id) == BST_CHECKED; }
-    void check(int id, bool on) {
-        CheckDlgButton(hwnd, id, on ? BST_CHECKED : BST_UNCHECKED);
-        InvalidateRect(GetDlgItem(hwnd, id), nullptr, TRUE);
-    }
-    void enable(int id, bool on) {
-        EnableWindow(GetDlgItem(hwnd, id), on);
-        InvalidateRect(GetDlgItem(hwnd, id), nullptr, TRUE);
-    }
-    void label(int id, const wchar_t* text) {
-        SetDlgItemTextW(hwnd, id, text);
-        InvalidateRect(GetDlgItem(hwnd, id), nullptr, TRUE);
-    }
-    void repaint() { InvalidateRect(hwnd, nullptr, FALSE); }
-
-    // Height of the client area, keeping the window centred where it is.
-    void resize(int height, bool centre = false) {
-        height_ = height;
-        RECT r{0, 0, px(kWidth), px(height)};
-        AdjustWindowRectExForDpi(&r, kStyle, FALSE, 0, dpi_);
-        const int w = r.right - r.left, h = r.bottom - r.top;
-        MONITORINFO mi{sizeof mi};
-        GetMonitorInfoW(MonitorFromWindow(owner_ ? owner_ : hwnd, MONITOR_DEFAULTTOPRIMARY), &mi);
-        RECT around = mi.rcWork;
-        if (owner_) GetWindowRect(owner_, &around);
-        else if (!centre) GetWindowRect(hwnd, &around);
-        const int x = std::clamp<int>((around.left + around.right - w) / 2, mi.rcWork.left,
-                                      max<int>(mi.rcWork.left, mi.rcWork.right - w));
-        const int y = std::clamp<int>((around.top + around.bottom - h) / 2, mi.rcWork.top,
-                                      max<int>(mi.rcWork.top, mi.rcWork.bottom - h));
-        SetWindowPos(hwnd, nullptr, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
-    }
-
-    void run() {
-        const bool wasEnabled = owner_ && IsWindowEnabled(owner_);
-        if (owner_) EnableWindow(owner_, FALSE);
-        ShowWindow(hwnd, SW_SHOW);
-        if (HWND first = GetDlgItem(hwnd, primary_)) SetFocus(first);
-        MSG m;
-        while (!done_) {
-            const BOOL r = GetMessageW(&m, nullptr, 0, 0);
-            if (r <= 0) {
-                if (r == 0) PostQuitMessage(static_cast<int>(m.wParam));
-                break;
-            }
-            if (!IsDialogMessageW(hwnd, &m)) {
-                TranslateMessage(&m);
-                DispatchMessageW(&m);
-            }
-        }
-        if (owner_) EnableWindow(owner_, wasEnabled); // before hiding, so focus comes back here
-        ShowWindow(hwnd, SW_HIDE);
-    }
-    void close() {
-        done_ = true;
-        PostMessageW(hwnd, WM_NULL, 0, 0);
-    }
-
-    // Drawing helpers for paint().
-    void text(HDC dc, const std::wstring& s, int x, int y, int w, int h, COLORREF c, Font font = Body,
-              UINT format = DT_WORDBREAK) const {
-        RECT r = box(x, y, w, h);
-        SelectObject(dc, fonts_[font]);
-        SetTextColor(dc, c);
-        SetBkMode(dc, TRANSPARENT);
-        DrawTextW(dc, s.c_str(), -1, &r, format | DT_NOPREFIX);
-    }
-    void icon(HDC dc, int x, int y, int size) const {
-        HICON i = static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1), IMAGE_ICON, px(size),
-                                                px(size), 0));
-        if (!i) return;
-        DrawIconEx(dc, px(x), px(y), i, px(size), px(size), 0, nullptr, DI_NORMAL);
-        DestroyIcon(i);
-    }
-    void footer(HDC dc) const {
-        solid(dc, box(0, height_ - kFooter, kWidth, kFooter + 1), colors().footer);
-        solid(dc, box(0, height_ - kFooter, kWidth, 1), colors().line);
-    }
-    int height() const { return height_; }
-
-    void draw(HDC dc) {
-        RECT all;
-        GetClientRect(hwnd, &all);
-        solid(dc, all, colors().window);
-        paint(dc);
-    }
-
-protected:
-    virtual void paint(HDC dc) = 0;
-    virtual void command(int id) = 0;
-    virtual void closing() { close(); }
-    virtual LRESULT other(UINT msg, WPARAM wp, LPARAM lp) { return DefWindowProcW(hwnd, msg, wp, lp); }
-
-private:
-    static constexpr DWORD kStyle = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
-    struct Control {
-        Kind kind;
-        Back back;
-        RECT at; // 96-DPI units
-    };
-    HWND owner_;
-    int height_, primary_ = 0;
-    UINT dpi_ = 96;
-    bool done_ = false;
-    std::map<int, Control> controls_;
-    HFONT fonts_[FontCount]{};
-    HBRUSH brush_ = nullptr;
-
-    void makeFonts() {
-        const std::pair<int, int> spec[FontCount] = {{14, FW_NORMAL}, {14, FW_SEMIBOLD}, {20, FW_SEMIBOLD},
-                                                     {30, FW_SEMIBOLD}};
-        for (int i = 0; i < FontCount; ++i) {
-            if (fonts_[i]) DeleteObject(fonts_[i]);
-            fonts_[i] = CreateFontW(-px(spec[i].first), 0, 0, 0, spec[i].second, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                                    OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH,
-                                    fontFace());
-        }
-    }
-    void theme() {
-        refreshPalette();
-        applyWindowTheme(hwnd);
-        const COLORREF caption = colors().window; // Windows 11: title bar and header are one surface
-        DwmSetWindowAttribute(hwnd, 35 /* DWMWA_CAPTION_COLOR */, &caption, sizeof caption);
-        for (auto& [id, c] : controls_) { // only the text box is drawn by Windows
-            wchar_t cls[8] = L"";
-            if (HWND h = GetDlgItem(hwnd, id); h && GetClassNameW(h, cls, 8) && !lstrcmpiW(cls, L"Edit"))
-                applyControlTheme(h, L"DarkMode_CFD");
-        }
-        RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_ERASE | RDW_FRAME);
-    }
-
-    void drawButton(const NMCUSTOMDRAW& cd) {
-        const Colors k = colors();
-        HWND h = cd.hdr.hwndFrom;
-        const Control& control = controls_[static_cast<int>(cd.hdr.idFrom)];
-        HDC dc = cd.hdc;
-        RECT r = cd.rc;
-        const bool disabled = !IsWindowEnabled(h), hot = cd.uItemState & CDIS_HOT, down = cd.uItemState & CDIS_SELECTED;
-        const bool focus = (cd.uItemState & CDIS_FOCUS) && !(SendMessageW(h, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS);
-        const bool on = SendMessageW(h, BM_GETCHECK, 0, 0) == BST_CHECKED;
-        const COLORREF back = control.back == Back::Card ? k.card : control.back == Back::Footer ? k.footer : k.window;
-        const COLORREF mark = disabled ? k.line : hot ? k.accentHot : k.accent;
-        wchar_t s[128] = L"";
-        GetWindowTextW(h, s, 128);
-        solid(dc, r, back);
-        SelectObject(dc, fonts_[control.kind == Kind::Primary ? Bold : Body]);
-        SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, disabled ? k.subtle : k.text);
-        constexpr UINT line = DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX;
-
-        if (control.kind == Kind::Primary) {
-            const COLORREF fill = disabled ? k.line : down ? k.accentDown : hot ? k.accentHot : k.accent;
-            roundRect(dc, r, px(6), fill, fill);
-            SetTextColor(dc, disabled ? k.subtle : k.onAccent);
-            DrawTextW(dc, s, -1, &r, DT_CENTER | line);
-        } else if (control.kind == Kind::Secondary) {
-            roundRect(dc, r, px(6), down ? k.line : hot ? k.hover : k.card, k.line);
-            DrawTextW(dc, s, -1, &r, DT_CENTER | line);
-        } else if (control.kind == Kind::Link) {
-            if (hot) roundRect(dc, r, px(6), k.hover, k.hover);
-            SetTextColor(dc, disabled ? k.subtle : k.accent);
-            DrawTextW(dc, s, -1, &r, DT_CENTER | line);
-        } else if (control.kind == Kind::Check) {
-            const int size = px(18), top = (r.top + r.bottom - size) / 2;
-            const RECT b{r.left + px(1), top, r.left + px(1) + size, top + size};
-            roundRect(dc, b, px(4), on ? mark : hot ? k.hover : k.card, on ? mark : k.subtle);
-            if (on) {
-                Gdiplus::Graphics g(dc);
-                g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-                Gdiplus::Pen pen(gp(k.onAccent), size / 9.0f);
-                const float x = static_cast<float>(b.left), y = static_cast<float>(b.top), u = size / 18.0f;
-                const Gdiplus::PointF tick[] = {{x + 4 * u, y + 9 * u}, {x + 7.5f * u, y + 12.5f * u},
-                                                {x + 13.5f * u, y + 5.5f * u}};
-                g.DrawLines(&pen, tick, 3);
-            }
-            RECT t{b.right + px(9), r.top, r.right, r.bottom};
-            DrawTextW(dc, s, -1, &t, line);
-        } else { // a settings row: name on the left, switch on the right
-            RECT t = r;
-            DrawTextW(dc, s, -1, &t, line);
-            const int w = px(40), hh = px(20), top = (r.top + r.bottom - hh) / 2;
-            const RECT track{r.right - w, top, r.right, top + hh};
-            roundRect(dc, track, hh, on ? mark : k.card, on ? mark : k.subtle);
-            const int knob = px(hot && !disabled ? 14 : 12), cx = on ? track.right - hh / 2 : track.left + hh / 2,
-                      cy = top + hh / 2;
-            const RECT thumb{cx - knob / 2, cy - knob / 2, cx + knob / 2 + 1, cy + knob / 2 + 1};
-            const COLORREF tone = on ? k.onAccent : k.subtle;
-            roundRect(dc, thumb, knob, tone, tone);
-        }
-        if (focus) {
-            RECT f = r;
-            SelectObject(dc, GetStockObject(DC_PEN));
-            SelectObject(dc, GetStockObject(NULL_BRUSH));
-            SetDCPenColor(dc, control.kind == Kind::Primary ? k.onAccent : k.text);
-            if (control.kind == Kind::Primary || control.kind == Kind::Secondary) InflateRect(&f, -px(3), -px(3));
-            RoundRect(dc, f.left, f.top, f.right, f.bottom, px(6), px(6));
-        }
-    }
-
-    LRESULT message(UINT msg, WPARAM wp, LPARAM lp) {
-        switch (msg) {
-            case WM_ERASEBKGND: return 1;
-            case WM_PAINT: {
-                PAINTSTRUCT ps;
-                HDC dc = BeginPaint(hwnd, &ps);
-                RECT r;
-                GetClientRect(hwnd, &r);
-                HDC mem = CreateCompatibleDC(dc);
-                HBITMAP bitmap = CreateCompatibleBitmap(dc, max<int>(r.right, 1), max<int>(r.bottom, 1));
-                HGDIOBJ old = SelectObject(mem, bitmap);
-                draw(mem);
-                BitBlt(dc, 0, 0, r.right, r.bottom, mem, 0, 0, SRCCOPY);
-                SelectObject(mem, old);
-                DeleteObject(bitmap);
-                DeleteDC(mem);
-                EndPaint(hwnd, &ps);
-                return 0;
-            }
-            case WM_PRINTCLIENT: draw(reinterpret_cast<HDC>(wp)); return 0;
-            case WM_CTLCOLOREDIT:
-            case WM_CTLCOLORSTATIC: {
-                HDC dc = reinterpret_cast<HDC>(wp);
-                SetTextColor(dc, colors().text);
-                SetBkColor(dc, colors().card);
-                if (brush_) DeleteObject(brush_);
-                brush_ = CreateSolidBrush(colors().card);
-                return reinterpret_cast<LRESULT>(brush_);
-            }
-            case DM_GETDEFID: {
-                const HWND focus = GetFocus();
-                int id = primary_;
-                if (focus && GetParent(focus) == hwnd) {
-                    const Kind k = controls_[GetDlgCtrlID(focus)].kind;
-                    if (k == Kind::Secondary || k == Kind::Link) id = GetDlgCtrlID(focus);
-                }
-                return MAKELRESULT(id, DC_HASDEFID);
-            }
-            case WM_NOTIFY: {
-                auto* cd = reinterpret_cast<NMCUSTOMDRAW*>(lp);
-                if (cd->hdr.code != NM_CUSTOMDRAW || cd->dwDrawStage != CDDS_PREPAINT) return CDRF_DODEFAULT;
-                drawButton(*cd);
-                return CDRF_SKIPDEFAULT;
-            }
-            case WM_COMMAND:
-                if (HIWORD(wp) == BN_CLICKED) {
-                    const int id = LOWORD(wp);
-                    if (id == IDCANCEL) closing();
-                    else if (!lp || IsWindowEnabled(reinterpret_cast<HWND>(lp))) command(id);
-                }
-                return 0;
-            case WM_CLOSE: closing(); return 0;
-            case WM_SETTINGCHANGE:
-            case WM_THEMECHANGED:
-                if (msg == WM_THEMECHANGED || (lp && !lstrcmpiW(reinterpret_cast<LPCWSTR>(lp), L"ImmersiveColorSet")))
-                    if (!theming_) {
-                        theming_ = true; // applying a theme sends these messages again
-                        if (!forced_) theme();
-                        theming_ = false;
-                    }
-                return 0;
-            case WM_DPICHANGED: {
-                dpi_ = HIWORD(wp);
-                makeFonts();
-                const RECT* r = reinterpret_cast<RECT*>(lp);
-                SetWindowPos(hwnd, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER);
-                for (auto& [id, c] : controls_) place(id);
-                repaint();
-                return 0;
-            }
-        }
-        return other(msg, wp, lp);
-    }
-
-    static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
-        if (msg == WM_NCCREATE) {
-            auto* w = static_cast<Window*>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams);
-            w->hwnd = h;
-            SetWindowLongPtrW(h, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(w));
-        }
-        auto* w = reinterpret_cast<Window*>(GetWindowLongPtrW(h, GWLP_USERDATA));
-        if (msg == WM_NCDESTROY && w) w->hwnd = nullptr;
-        // Messages during creation arrive before the derived class exists.
-        if (!w || msg == WM_NCCREATE || msg == WM_CREATE) return DefWindowProcW(h, msg, wp, lp);
-        if (!w->ready_) return DefWindowProcW(h, msg, wp, lp);
-        return w->message(msg, wp, lp);
-    }
-
-protected:
-    bool ready_ = false, theming_ = false;
-
-public:
-    static inline bool forced_ = false; // screenshots choose the theme themselves
-};
 
 // ---- Messages ----------------------------------------------------------------
 class Message final : public Window {
@@ -532,7 +112,7 @@ private:
 // ---- Setup and uninstaller ----------------------------------------------------
 enum class Page { Install, Integrate, Uninstall, Removed };
 enum Id {
-    idFolder = 10, idBrowse, idAll, idMenu, idSubmenu, idIcon, idCustomize, idRemove, idSettings, idType = 100
+    idFolder = 10, idBrowse, idAll, idUpdates, idMenu, idSubmenu, idIcon, idCustomize, idRemove, idSettings, idType = 100
 };
 // In the order shown: the common formats first.
 const wchar_t* kTypes[] = {L".zip", L".rar", L".7z",  L".tar",  L".gz",  L".bz2", L".xz",  L".zst",
@@ -569,6 +149,8 @@ public:
         if (page == Page::Install) {
             addEdit(idFolder, folder_.wstring(), 42, 151, 368, 20);
             add(Kind::Secondary, idBrowse, L"Browse...", 432, 144, 96, 34);
+            add(Kind::Check, idUpdates, L"Check GitHub once a day for a new version", 28, 268, 420, 26);
+            check(idUpdates, updates_);
             add(Kind::Primary, IDOK, L"Install", 340, buttons, 92, 32, Back::Footer);
             add(Kind::Secondary, IDCANCEL, L"Cancel", 440, buttons, 92, 32, Back::Footer);
         } else if (page == Page::Integrate) {
@@ -616,6 +198,7 @@ private:
     std::wstring error_;
     double target_ = 0, shown_ = 0;
     bool busy_ = false, finished_ = false;
+    bool updates_ = integration::autoUpdateCheck();
 
     void refreshToggles() {
         const bool menu = checked(idMenu);
@@ -655,7 +238,7 @@ private:
                          L"Installs for your account only; no administrator rights needed.",
                      28, 198, 504, 66, k.subtle);
             else
-                zipper(dc, 28, 222, 504, L"Installing...");
+                zipper(dc, 28, 222, 504, shown_, L"Installing...");
         } else {
             const bool gone = page_ == Page::Removed;
             text(dc, gone ? L"ARC was removed" : L"Uninstall ARC", 100, 28, 420, 30, k.text, Title, DT_SINGLELINE);
@@ -665,27 +248,9 @@ private:
             } else {
                 text(dc, L"Leave ticked unless you will reinstall to the same folder.", 57, 135, 470, 20, k.subtle);
                 text(dc, L"Theme, priority and menu choices.", 57, 187, 470, 20, k.subtle);
-                if (busy_) zipper(dc, 28, 226, 504, L"Removing...");
+                if (busy_) zipper(dc, 28, 226, 504, shown_, L"Removing...");
             }
         }
-    }
-
-    // Progress is a zip being closed: teeth mesh behind a yellow slider.
-    void zipper(HDC dc, int x, int y, int w, const wchar_t* status) const {
-        const Colors k = colors();
-        const int head = x + static_cast<int>((w - 14) * shown_);
-        text(dc, status, x, y - 22, w - 60, 20, k.text, Body, DT_SINGLELINE);
-        text(dc, std::to_wstring(static_cast<int>(shown_ * 100 + 0.5)) + L"%", x + w - 60, y - 22, 60, 20, k.subtle,
-             Body, DT_SINGLELINE | DT_RIGHT);
-        for (int at = x, i = 0; at + 6 <= x + w; at += 6, ++i) {
-            const bool closed = at + 6 <= head;
-            const int top = closed ? (i % 2 ? y + 6 : y + 3) : (i % 2 ? y + 12 : y);
-            const RECT tooth = box(at + 1, top, 4, closed ? 9 : 6);
-            roundRect(dc, tooth, px(2), closed ? k.accent : k.line, closed ? k.accent : k.line);
-        }
-        const COLORREF yellow = RGB(255, 214, 10), edge = RGB(150, 112, 0);
-        roundRect(dc, box(head, y - 1, 14, 20), px(5), yellow, edge);
-        roundRect(dc, box(head + 5, y + 5, 4, 8), px(2), edge, edge);
     }
 
     void closing() override {
@@ -699,7 +264,7 @@ private:
         finished_ = false;
         error_.clear();
         target_ = shown_ = 0;
-        for (int id : std::initializer_list<int>{idFolder, idBrowse, idRemove, idSettings, IDOK, IDCANCEL})
+        for (int id : std::initializer_list<int>{idFolder, idBrowse, idUpdates, idRemove, idSettings, IDOK, IDCANCEL})
             if (GetDlgItem(hwnd, id)) enable(id, false);
         SetTimer(hwnd, 1, 15, nullptr);
         if (worker_.joinable()) worker_.join();
@@ -798,6 +363,8 @@ private:
             const auto previous = installedFolder();
             if (!waitUntilClosed(hwnd, folder) || (previous && !waitUntilClosed(hwnd, *previous))) return;
             folder_ = folder;
+            updates_ = checked(idUpdates);
+            integration::setAutoUpdateCheck(updates_);
             hadChoices_ = previous && hasChoices();
             start([folder](const Steps& p) { install(folder, p); });
         } else if (page_ == Page::Integrate) {
@@ -977,6 +544,7 @@ int start(const Args& a) {
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
+    fluent::Window::className_ = L"ArcSetup";
     SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32); // setups run from Downloads
     if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 1;
     INITCOMMONCONTROLSEX icc{sizeof icc, ICC_STANDARD_CLASSES};

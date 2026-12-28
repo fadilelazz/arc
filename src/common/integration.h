@@ -38,6 +38,9 @@ void setAssociations(const std::set<std::wstring>& extensions); // exactly these
 void unregisterAll();
 // Removes what versions before 0.5.0 wrote under the old program name, so nothing shows up twice.
 void removeLegacyEntries();
-// Theme, priority and menu preferences.
+// Whether ARC.exe looks for a new version by itself (at most once a day). On unless switched off.
+bool autoUpdateCheck();
+void setAutoUpdateCheck(bool on);
+// Theme, priority, menu and update preferences.
 void deleteSettings();
 }

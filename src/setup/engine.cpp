@@ -114,7 +114,7 @@ bool ours(std::wstring name) {
         if (name == L"uninstall.exe") return true; // the current one is deleted last, by itself
     }
     for (const wchar_t* exact : {L"arc.exe", L"arc-cli.exe", L"arc-gui.exe", L"7z.dll", L"7-zip-license.txt",
-                                 L"readme.md", L"unins000.exe", L"unins000.dat", L"unins000.msg"})
+                                 L"readme.md", L"license.txt", L"third-party-notices.txt", L"unins000.exe", L"unins000.dat", L"unins000.msg"})
         if (name == exact) return true;
     return name.starts_with(L"arcshell") && name.ends_with(L".dll");
 }
