@@ -1,15 +1,17 @@
-![ARC — Fast. Modern. Open Source.](assets/arc-banner.png)
+<p align="center">
+  <img src="assets/banner.jpg" alt="ARC — Fast. Modern. Open Source." width="100%">
+</p>
 
 <div align="center">
 
 **A fast, free, open-source archive manager for Windows.**
 
-[Download Latest Release](https://github.com/skrs3/arc/releases/latest) · [Report a Bug](https://github.com/skrs3/arc/issues) · [View Source](https://github.com/skrs3/arc)
+[Download Latest Release](https://github.com/skrs3/arc/releases/latest) · [Features](#features) · [Formats](#supported-formats) · [Report a Bug](https://github.com/skrs3/arc/issues) · [View Source](https://github.com/skrs3/arc)
 
-![Windows 10/11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?style=flat-square&logo=windows)
-![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?style=flat-square&logo=cplusplus)
-![License](https://img.shields.io/badge/License-MIT-00b894?style=flat-square)
-![Free](https://img.shields.io/badge/Price-Free-00b894?style=flat-square)
+[https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?style=flat-square&logo=windows]
+[https://img.shields.io/badge/C%2B%2B-20-00599C?style=flat-square&logo=cplusplus]
+[https://img.shields.io/badge/License-MIT-00b894?style=flat-square]
+[https://img.shields.io/badge/Price-Free-00b894?style=flat-square]
 
 **No ads. No evaluation popups. No unnecessary background services.**
 
@@ -144,12 +146,6 @@ ARC is built with:
 | `ARC.exe` | Windows desktop application. |
 | `arcshell.dll` | Windows Explorer integration. |
 | `arc-cli.exe` | Command-line interface. |
-
-## Build From Source
-
-ARC is open source. You can inspect, build and modify its code.
-
-See the repository's build instructions for dependencies, configuration and compilation steps.
 
 ## Credits & Licensing
 
